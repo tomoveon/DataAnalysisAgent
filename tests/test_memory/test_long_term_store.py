@@ -250,6 +250,37 @@ class TestLongTermMemoryIsolation:
         assert metadata["visibility"] == "private"
         assert metadata["resource_kind"] == "long_term_memory"
 
+    # 方法作用：验证语义校验标记决定模板置信度（执行成功≠语义正确，spec/62 任务 7）。
+    # Args: self - pytest 测试类实例。
+    # Returns: 无返回值，断言失败时由 pytest 报告。
+    async def test_save_sql_template_confidence_distinguishes_verified(self) -> None:
+        """verified 模板 confidence 0.9，仅执行成功未校验模板 0.5。"""
+        # Arrange
+        from src.memory.long_term_store import LongTermMemoryStore
+        from src.security.tenant_policy import RequestIdentity, TenantPolicy
+
+        vector = SimpleNamespace(
+            delete_by_ids=AsyncMock(return_value=0),
+            upsert=AsyncMock(return_value=1),
+        )
+        pg = SimpleNamespace(execute=AsyncMock(return_value="INSERT 0 1"))
+        store = LongTermMemoryStore(pg_pool=pg, vector_store=vector, policy=TenantPolicy(True))
+        identity = RequestIdentity(tenant_id=4, user_id=7, role="analyst")
+
+        # Act
+        verified = await store.save_sql_template(
+            "订单数", "SELECT COUNT(*) FROM orders", "postgres",
+            verified=True, identity=identity,
+        )
+        unverified = await store.save_sql_template(
+            "退款数", "SELECT COUNT(*) FROM refunds", "postgres",
+            identity=identity,
+        )
+
+        # Assert
+        assert verified.confidence == 0.9
+        assert unverified.confidence == 0.5
+
     # 方法作用：验证写入 asyncpg JSONB 参数前会序列化 payload 字典。
     # Args: self - pytest 测试类实例。
     # Returns: 无返回值，断言失败时由 pytest 报告。

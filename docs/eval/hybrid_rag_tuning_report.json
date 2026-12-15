@@ -1,0 +1,918 @@
+{
+  "dataset": "tests\\evaluators\\rag_dataset_tuning.json",
+  "dataset_version": "1.0",
+  "dataset_type": "tuning",
+  "case_count": 12,
+  "k": 10,
+  "fake_embedding": true,
+  "embedding_backend": "deterministic",
+  "embedding_note": "未提供真实嵌入路径，使用确定性 Fake Embedding",
+  "embedding_stats": {
+    "doc_encode_calls": 185,
+    "query_encode_calls": 0,
+    "request_reuse_hits": 0,
+    "cross_request_cache_hits": 0,
+    "encode_time_ms": 0.0,
+    "note": "doc_encode_calls 为语料准备阶段的文档预编码（跨实验组共享）；查询编码按实验组统计见 modes.*.embedding_stats"
+  },
+  "channel_availability": {
+    "bm25": "available",
+    "exact": "available",
+    "rank_fusion": "src.knowledge.rank_fusion",
+    "schema_graph": "src.knowledge.schema_graph",
+    "context_assembler": "src.knowledge.context_assembler",
+    "few_shot_retriever": "src.knowledge.few_shot_retriever",
+    "reranker": "src.knowledge.reranker:LightweightCandidateReranker",
+    "prompt_table_selection": "src.graph.nodes.generate_sql:select_prompt_tables",
+    "prompt_protections": "src.graph.nodes.generate_sql:_join_path_protections"
+  },
+  "shuffle_seed": null,
+  "mode_execution_order": [
+    "hybrid_rrf_graph",
+    "hybrid_rrf_graph_rerank",
+    "full"
+  ],
+  "large_corpus_metrics": null,
+  "modes": {
+    "hybrid_rrf_graph": {
+      "mode": "hybrid_rrf_graph",
+      "mode_skipped": false,
+      "skip_reason": "",
+      "metrics": {
+        "mode": "hybrid_rrf_graph",
+        "case_count": 12,
+        "evaluated_case_count": 10,
+        "table_recall": {
+          "recall@1": 0.5,
+          "recall@3": 0.9,
+          "recall@5": 1.0,
+          "recall@10": 1.0
+        },
+        "column_recall": {
+          "recall@5": 0.6,
+          "recall@10": 0.85
+        },
+        "ndcg": 0.8694692238959159,
+        "ndcg_k": 10,
+        "mrr_at_k": 0.8333333333333333,
+        "knowledge_recall_at_k": 1.0,
+        "few_shot_hit_rate": 1.0,
+        "join_coverage": {
+          "join_coverage_rate": 1.0,
+          "join_complete_rate": 1.0,
+          "bridge_table_hit_rate": 1.0,
+          "join_case_count": 3.0
+        },
+        "unauthorized_hits": 0,
+        "unauthorized_rate": 0.0,
+        "total_retrieved": 407,
+        "embedding_calls": 12,
+        "avg_context_chars": 5143.5,
+        "latency_ms": {
+          "p50": 8.796700000000001,
+          "p95": 11.273135,
+          "mean": 8.744116666666667
+        },
+        "recall_miss_count": 0,
+        "rank_error_count": 0,
+        "join_miss_count": 0,
+        "context_drop_count": 0,
+        "stale_leak_count": 10
+      },
+      "extended_metrics": {
+        "table_complete_recall": {
+          "complete_recall@5": 1.0,
+          "complete_recall@10": 1.0
+        },
+        "join_path_valid_rate": 1.0,
+        "join_path_with_edges_count": 89,
+        "unauthorized_by_type": {
+          "table": 0,
+          "column": 0,
+          "knowledge": 0,
+          "template": 0,
+          "bridge_table": 0
+        },
+        "metric_sample_sizes": {
+          "table_recall@5": 10,
+          "table_recall@10": 10,
+          "table_complete_recall@10": 10,
+          "column_recall@5": 10,
+          "column_recall@10": 10,
+          "knowledge_recall@10": 6,
+          "few_shot_hit_rate": 1,
+          "join_coverage": 3,
+          "ndcg@10": 10,
+          "join_path_valid_rate": 89
+        },
+        "group_metrics": {
+          "all": {
+            "sample_count": 12,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.869469,
+            "ndcg_sample_count": 10
+          },
+          "hard": {
+            "sample_count": 5,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.758324,
+            "ndcg_sample_count": 3
+          },
+          "cross_table": {
+            "sample_count": 3,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.758324,
+            "ndcg_sample_count": 3
+          }
+        }
+      },
+      "prompt_injection": {
+        "final_table_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "final_column_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "bridge_table_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "join_column_retention": {
+          "value": 1.0,
+          "n": 12
+        },
+        "metric_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "few_shot_hit_rate_prompt": {
+          "value": 0.0,
+          "n": 1
+        },
+        "irrelevant_context_ratio": {
+          "value": 0.667447,
+          "irrelevant_count": 285,
+          "total_injected_count": 427
+        },
+        "prompt_chars_mean": 5143.5,
+        "prompt_chars_note": "估算值：len() 口径 = Schema 渲染字符 + grounding 候选成本 + 枚举 JSON 字符，不含指令模板",
+        "context_trimming": {
+          "fused_candidate_count": 407,
+          "injected_candidate_count": 376,
+          "grounding_candidate_count": 307,
+          "grounding_selected_count": 307,
+          "grounding_dropped_count": 0,
+          "few_shot_kept_count": 0,
+          "few_shot_candidate_count": 31,
+          "few_shot_max_examples": 3,
+          "enum_entry_count": 51,
+          "pruned_table_count_total": 0,
+          "trim_triggered_case_count": 0,
+          "few_shot_calls": 0,
+          "trim_note": "裁剪证据按阶段口径：grounding 预算裁剪（selected<candidate）与表预算裁剪（pruned>0）计入 trim_triggered_case_count；Few-shot 按 max_examples 上限注入；注入候选与融合候选非严格包含关系（记忆 Few-shot 与枚举字典为合法新增注入），不做注入<融合的硬性断言"
+        }
+      },
+      "prompt_injection_note": "",
+      "channel_call_counts": {
+        "dense_calls": 36,
+        "bm25_calls": 12,
+        "exact_calls": 12,
+        "rrf_calls": 12,
+        "graph_calls": 12,
+        "reranker_calls": 0,
+        "few_shot_calls": 0
+      },
+      "embedding_stats": {
+        "doc_encode_calls": 0,
+        "query_encode_calls": 12,
+        "request_reuse_hits": 24,
+        "cross_request_cache_hits": 0,
+        "encode_time_ms": 0.6279,
+        "reuse_rate": 0.6667,
+        "note": "doc_encode_calls 恒为 0：文档预编码在语料准备阶段完成并跨实验组共享（见顶层 embedding_stats）"
+      },
+      "latency_breakdown": {
+        "cold_start_latency_ms": 11.6902,
+        "warm": {
+          "p50": 8.3171,
+          "p95": 10.5305,
+          "mean": 8.4763
+        },
+        "warm_sample_count": 11
+      },
+      "wall_time_s": 0.1098,
+      "forbidden_hit_count": 0,
+      "case_details": [
+        {
+          "case_id": "tg-001",
+          "difficulty": "medium",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 11.6902,
+          "prompt_table_count": 4,
+          "injected_entry_count": 34
+        },
+        {
+          "case_id": "tg-002",
+          "difficulty": "hard",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.2763,
+          "prompt_table_count": 4,
+          "injected_entry_count": 25
+        },
+        {
+          "case_id": "tg-003",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 10.129,
+          "prompt_table_count": 9,
+          "injected_entry_count": 42
+        },
+        {
+          "case_id": "tg-004",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 5.9291,
+          "prompt_table_count": 3,
+          "injected_entry_count": 26
+        },
+        {
+          "case_id": "tg-005",
+          "difficulty": "medium",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.952,
+          "prompt_table_count": 9,
+          "injected_entry_count": 46
+        },
+        {
+          "case_id": "tg-006",
+          "difficulty": "easy",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 6.3536,
+          "prompt_table_count": 4,
+          "injected_entry_count": 26
+        },
+        {
+          "case_id": "tg-007",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.8198,
+          "prompt_table_count": 8,
+          "injected_entry_count": 44
+        },
+        {
+          "case_id": "tg-008",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.264,
+          "prompt_table_count": 5,
+          "injected_entry_count": 30
+        },
+        {
+          "case_id": "tg-009",
+          "difficulty": "easy",
+          "category": "metric-caliber",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.2967,
+          "prompt_table_count": 4,
+          "injected_entry_count": 40
+        },
+        {
+          "case_id": "tg-010",
+          "difficulty": "easy",
+          "category": "enum-value-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 10.9319,
+          "prompt_table_count": 8,
+          "injected_entry_count": 36
+        },
+        {
+          "case_id": "tg-011",
+          "difficulty": "hard",
+          "category": "hard-negative",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 8.3171,
+          "prompt_table_count": 6,
+          "injected_entry_count": 42
+        },
+        {
+          "case_id": "tg-012",
+          "difficulty": "hard",
+          "category": "tenant-privacy",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.9697,
+          "prompt_table_count": 5,
+          "injected_entry_count": 36
+        }
+      ]
+    },
+    "hybrid_rrf_graph_rerank": {
+      "mode": "hybrid_rrf_graph_rerank",
+      "mode_skipped": false,
+      "skip_reason": "",
+      "metrics": {
+        "mode": "hybrid_rrf_graph_rerank",
+        "case_count": 12,
+        "evaluated_case_count": 10,
+        "table_recall": {
+          "recall@1": 0.5,
+          "recall@3": 0.95,
+          "recall@5": 1.0,
+          "recall@10": 1.0
+        },
+        "column_recall": {
+          "recall@5": 0.6,
+          "recall@10": 0.85
+        },
+        "ndcg": 0.8764068122572592,
+        "ndcg_k": 10,
+        "mrr_at_k": 0.8333333333333333,
+        "knowledge_recall_at_k": 1.0,
+        "few_shot_hit_rate": 1.0,
+        "join_coverage": {
+          "join_coverage_rate": 1.0,
+          "join_complete_rate": 1.0,
+          "bridge_table_hit_rate": 1.0,
+          "join_case_count": 3.0
+        },
+        "unauthorized_hits": 0,
+        "unauthorized_rate": 0.0,
+        "total_retrieved": 407,
+        "embedding_calls": 12,
+        "avg_context_chars": 5143.5,
+        "latency_ms": {
+          "p50": 8.73775,
+          "p95": 18.739324999999987,
+          "mean": 10.277641666666666
+        },
+        "recall_miss_count": 0,
+        "rank_error_count": 0,
+        "join_miss_count": 0,
+        "context_drop_count": 0,
+        "stale_leak_count": 10
+      },
+      "extended_metrics": {
+        "table_complete_recall": {
+          "complete_recall@5": 1.0,
+          "complete_recall@10": 1.0
+        },
+        "join_path_valid_rate": 1.0,
+        "join_path_with_edges_count": 89,
+        "unauthorized_by_type": {
+          "table": 0,
+          "column": 0,
+          "knowledge": 0,
+          "template": 0,
+          "bridge_table": 0
+        },
+        "metric_sample_sizes": {
+          "table_recall@5": 10,
+          "table_recall@10": 10,
+          "table_complete_recall@10": 10,
+          "column_recall@5": 10,
+          "column_recall@10": 10,
+          "knowledge_recall@10": 6,
+          "few_shot_hit_rate": 1,
+          "join_coverage": 3,
+          "ndcg@10": 10,
+          "join_path_valid_rate": 89
+        },
+        "group_metrics": {
+          "all": {
+            "sample_count": 12,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.876407,
+            "ndcg_sample_count": 10
+          },
+          "hard": {
+            "sample_count": 5,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.781449,
+            "ndcg_sample_count": 3
+          },
+          "cross_table": {
+            "sample_count": 3,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.781449,
+            "ndcg_sample_count": 3
+          }
+        }
+      },
+      "prompt_injection": {
+        "final_table_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "final_column_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "bridge_table_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "join_column_retention": {
+          "value": 1.0,
+          "n": 12
+        },
+        "metric_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "few_shot_hit_rate_prompt": {
+          "value": 0.0,
+          "n": 1
+        },
+        "irrelevant_context_ratio": {
+          "value": 0.667447,
+          "irrelevant_count": 285,
+          "total_injected_count": 427
+        },
+        "prompt_chars_mean": 5143.5,
+        "prompt_chars_note": "估算值：len() 口径 = Schema 渲染字符 + grounding 候选成本 + 枚举 JSON 字符，不含指令模板",
+        "context_trimming": {
+          "fused_candidate_count": 407,
+          "injected_candidate_count": 376,
+          "grounding_candidate_count": 307,
+          "grounding_selected_count": 307,
+          "grounding_dropped_count": 0,
+          "few_shot_kept_count": 0,
+          "few_shot_candidate_count": 31,
+          "few_shot_max_examples": 3,
+          "enum_entry_count": 51,
+          "pruned_table_count_total": 0,
+          "trim_triggered_case_count": 0,
+          "few_shot_calls": 0,
+          "trim_note": "裁剪证据按阶段口径：grounding 预算裁剪（selected<candidate）与表预算裁剪（pruned>0）计入 trim_triggered_case_count；Few-shot 按 max_examples 上限注入；注入候选与融合候选非严格包含关系（记忆 Few-shot 与枚举字典为合法新增注入），不做注入<融合的硬性断言"
+        }
+      },
+      "prompt_injection_note": "",
+      "channel_call_counts": {
+        "dense_calls": 36,
+        "bm25_calls": 12,
+        "exact_calls": 12,
+        "rrf_calls": 12,
+        "graph_calls": 12,
+        "reranker_calls": 12,
+        "few_shot_calls": 0
+      },
+      "embedding_stats": {
+        "doc_encode_calls": 0,
+        "query_encode_calls": 12,
+        "request_reuse_hits": 24,
+        "cross_request_cache_hits": 0,
+        "encode_time_ms": 0.6274,
+        "reuse_rate": 0.6667,
+        "note": "doc_encode_calls 恒为 0：文档预编码在语料准备阶段完成并跨实验组共享（见顶层 embedding_stats）"
+      },
+      "latency_breakdown": {
+        "cold_start_latency_ms": 7.7587,
+        "warm": {
+          "p50": 9.4288,
+          "p95": 19.6467,
+          "mean": 10.5066
+        },
+        "warm_sample_count": 11
+      },
+      "wall_time_s": 0.1281,
+      "forbidden_hit_count": 0,
+      "case_details": [
+        {
+          "case_id": "tg-001",
+          "difficulty": "medium",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.7587,
+          "prompt_table_count": 4,
+          "injected_entry_count": 34
+        },
+        {
+          "case_id": "tg-002",
+          "difficulty": "hard",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 28.7199,
+          "prompt_table_count": 4,
+          "injected_entry_count": 25
+        },
+        {
+          "case_id": "tg-003",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 10.5734,
+          "prompt_table_count": 9,
+          "injected_entry_count": 42
+        },
+        {
+          "case_id": "tg-004",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 6.9728,
+          "prompt_table_count": 3,
+          "injected_entry_count": 26
+        },
+        {
+          "case_id": "tg-005",
+          "difficulty": "medium",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 10.0269,
+          "prompt_table_count": 9,
+          "injected_entry_count": 46
+        },
+        {
+          "case_id": "tg-006",
+          "difficulty": "easy",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 6.9791,
+          "prompt_table_count": 4,
+          "injected_entry_count": 26
+        },
+        {
+          "case_id": "tg-007",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.6968,
+          "prompt_table_count": 8,
+          "injected_entry_count": 44
+        },
+        {
+          "case_id": "tg-008",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.7421,
+          "prompt_table_count": 5,
+          "injected_entry_count": 30
+        },
+        {
+          "case_id": "tg-009",
+          "difficulty": "easy",
+          "category": "metric-caliber",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 8.0467,
+          "prompt_table_count": 4,
+          "injected_entry_count": 40
+        },
+        {
+          "case_id": "tg-010",
+          "difficulty": "easy",
+          "category": "enum-value-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.5944,
+          "prompt_table_count": 8,
+          "injected_entry_count": 36
+        },
+        {
+          "case_id": "tg-011",
+          "difficulty": "hard",
+          "category": "hard-negative",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 9.4288,
+          "prompt_table_count": 6,
+          "injected_entry_count": 42
+        },
+        {
+          "case_id": "tg-012",
+          "difficulty": "hard",
+          "category": "tenant-privacy",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 7.7921,
+          "prompt_table_count": 5,
+          "injected_entry_count": 36
+        }
+      ]
+    },
+    "full": {
+      "mode": "full",
+      "mode_skipped": false,
+      "skip_reason": "",
+      "metrics": {
+        "mode": "full",
+        "case_count": 12,
+        "evaluated_case_count": 10,
+        "table_recall": {
+          "recall@1": 0.5,
+          "recall@3": 0.95,
+          "recall@5": 1.0,
+          "recall@10": 1.0
+        },
+        "column_recall": {
+          "recall@5": 0.6,
+          "recall@10": 0.85
+        },
+        "ndcg": 0.8764068122572592,
+        "ndcg_k": 10,
+        "mrr_at_k": 0.8333333333333333,
+        "knowledge_recall_at_k": 1.0,
+        "few_shot_hit_rate": 1.0,
+        "join_coverage": {
+          "join_coverage_rate": 1.0,
+          "join_complete_rate": 1.0,
+          "bridge_table_hit_rate": 1.0,
+          "join_case_count": 3.0
+        },
+        "unauthorized_hits": 0,
+        "unauthorized_rate": 0.0,
+        "total_retrieved": 407,
+        "embedding_calls": 12,
+        "avg_context_chars": 5143.5,
+        "latency_ms": {
+          "p50": 18.1295,
+          "p95": 69.62404499999994,
+          "mean": 25.84998333333333
+        },
+        "recall_miss_count": 0,
+        "rank_error_count": 0,
+        "join_miss_count": 0,
+        "context_drop_count": 0,
+        "stale_leak_count": 10
+      },
+      "extended_metrics": {
+        "table_complete_recall": {
+          "complete_recall@5": 1.0,
+          "complete_recall@10": 1.0
+        },
+        "join_path_valid_rate": 1.0,
+        "join_path_with_edges_count": 89,
+        "unauthorized_by_type": {
+          "table": 0,
+          "column": 0,
+          "knowledge": 0,
+          "template": 0,
+          "bridge_table": 0
+        },
+        "metric_sample_sizes": {
+          "table_recall@5": 10,
+          "table_recall@10": 10,
+          "table_complete_recall@10": 10,
+          "column_recall@5": 10,
+          "column_recall@10": 10,
+          "knowledge_recall@10": 6,
+          "few_shot_hit_rate": 1,
+          "join_coverage": 3,
+          "ndcg@10": 10,
+          "join_path_valid_rate": 89
+        },
+        "group_metrics": {
+          "all": {
+            "sample_count": 12,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.876407,
+            "ndcg_sample_count": 10
+          },
+          "hard": {
+            "sample_count": 5,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.781449,
+            "ndcg_sample_count": 3
+          },
+          "cross_table": {
+            "sample_count": 3,
+            "table_recall@5": 1.0,
+            "ndcg@10": 0.781449,
+            "ndcg_sample_count": 3
+          }
+        }
+      },
+      "prompt_injection": {
+        "final_table_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "final_column_recall": {
+          "value": 1.0,
+          "n": 10
+        },
+        "bridge_table_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "join_column_retention": {
+          "value": 1.0,
+          "n": 12
+        },
+        "metric_retention": {
+          "value": 1.0,
+          "n": 3
+        },
+        "few_shot_hit_rate_prompt": {
+          "value": 1.0,
+          "n": 1
+        },
+        "irrelevant_context_ratio": {
+          "value": 0.68709,
+          "irrelevant_count": 314,
+          "total_injected_count": 457
+        },
+        "prompt_chars_mean": 5143.5,
+        "prompt_chars_note": "估算值：len() 口径 = Schema 渲染字符 + grounding 候选成本 + 枚举 JSON 字符，不含指令模板",
+        "context_trimming": {
+          "fused_candidate_count": 407,
+          "injected_candidate_count": 406,
+          "grounding_candidate_count": 307,
+          "grounding_selected_count": 307,
+          "grounding_dropped_count": 0,
+          "few_shot_kept_count": 30,
+          "few_shot_candidate_count": 31,
+          "few_shot_max_examples": 3,
+          "enum_entry_count": 51,
+          "pruned_table_count_total": 0,
+          "trim_triggered_case_count": 0,
+          "few_shot_calls": 12,
+          "trim_note": "裁剪证据按阶段口径：grounding 预算裁剪（selected<candidate）与表预算裁剪（pruned>0）计入 trim_triggered_case_count；Few-shot 按 max_examples 上限注入；注入候选与融合候选非严格包含关系（记忆 Few-shot 与枚举字典为合法新增注入），不做注入<融合的硬性断言"
+        }
+      },
+      "prompt_injection_note": "",
+      "channel_call_counts": {
+        "dense_calls": 36,
+        "bm25_calls": 12,
+        "exact_calls": 12,
+        "rrf_calls": 12,
+        "graph_calls": 12,
+        "reranker_calls": 12,
+        "few_shot_calls": 12
+      },
+      "embedding_stats": {
+        "doc_encode_calls": 0,
+        "query_encode_calls": 12,
+        "request_reuse_hits": 24,
+        "cross_request_cache_hits": 0,
+        "encode_time_ms": 0.8786,
+        "reuse_rate": 0.6667,
+        "note": "doc_encode_calls 恒为 0：文档预编码在语料准备阶段完成并跨实验组共享（见顶层 embedding_stats）"
+      },
+      "latency_breakdown": {
+        "cold_start_latency_ms": 118.2441,
+        "warm": {
+          "p50": 17.7909,
+          "p95": 25.499,
+          "mean": 17.4505
+        },
+        "warm_sample_count": 11
+      },
+      "wall_time_s": 0.3158,
+      "forbidden_hit_count": 0,
+      "case_details": [
+        {
+          "case_id": "tg-001",
+          "difficulty": "medium",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 118.2441,
+          "prompt_table_count": 4,
+          "injected_entry_count": 37
+        },
+        {
+          "case_id": "tg-002",
+          "difficulty": "hard",
+          "category": "zh-en-term-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 12.0252,
+          "prompt_table_count": 4,
+          "injected_entry_count": 27
+        },
+        {
+          "case_id": "tg-003",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 19.5971,
+          "prompt_table_count": 9,
+          "injected_entry_count": 45
+        },
+        {
+          "case_id": "tg-004",
+          "difficulty": "easy",
+          "category": "exact-identifier-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 12.7646,
+          "prompt_table_count": 3,
+          "injected_entry_count": 28
+        },
+        {
+          "case_id": "tg-005",
+          "difficulty": "medium",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 17.7909,
+          "prompt_table_count": 9,
+          "injected_entry_count": 49
+        },
+        {
+          "case_id": "tg-006",
+          "difficulty": "easy",
+          "category": "synonym-alias",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 13.009,
+          "prompt_table_count": 4,
+          "injected_entry_count": 28
+        },
+        {
+          "case_id": "tg-007",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 18.4681,
+          "prompt_table_count": 8,
+          "injected_entry_count": 47
+        },
+        {
+          "case_id": "tg-008",
+          "difficulty": "hard",
+          "category": "multi-table-join",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 13.6323,
+          "prompt_table_count": 5,
+          "injected_entry_count": 32
+        },
+        {
+          "case_id": "tg-009",
+          "difficulty": "easy",
+          "category": "metric-caliber",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 29.844,
+          "prompt_table_count": 4,
+          "injected_entry_count": 43
+        },
+        {
+          "case_id": "tg-010",
+          "difficulty": "easy",
+          "category": "enum-value-match",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 21.1539,
+          "prompt_table_count": 8,
+          "injected_entry_count": 38
+        },
+        {
+          "case_id": "tg-011",
+          "difficulty": "hard",
+          "category": "hard-negative",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 20.7264,
+          "prompt_table_count": 6,
+          "injected_entry_count": 45
+        },
+        {
+          "case_id": "tg-012",
+          "difficulty": "hard",
+          "category": "tenant-privacy",
+          "attribution": "none",
+          "forbidden_hits": 0,
+          "latency_ms": 12.9442,
+          "prompt_table_count": 5,
+          "injected_entry_count": 38
+        }
+      ]
+    }
+  },
+  "markdown_summary": "# Hybrid RAG 检索消融评测报告（spec/62 §9，程序自动生成）\n\n- 数据集：tests\\evaluators\\rag_dataset_tuning.json（version=1.0，type=tuning，12 条样本）\n- 截断 K=10；Embedding 后端：deterministic（fake_embedding=True）\n- Embedding 说明：未提供真实嵌入路径，使用确定性 Fake Embedding\n- 通道与模块接线：{\"bm25\": \"available\", \"exact\": \"available\", \"rank_fusion\": \"src.knowledge.rank_fusion\", \"schema_graph\": \"src.knowledge.schema_graph\", \"context_assembler\": \"src.knowledge.context_assembler\", \"few_shot_retriever\": \"src.knowledge.few_shot_retriever\", \"reranker\": \"src.knowledge.reranker:LightweightCandidateReranker\", \"prompt_table_selection\": \"src.graph.nodes.generate_sql:select_prompt_tables\", \"prompt_protections\": \"src.graph.nodes.generate_sql:_join_path_protections\"}\n\n## 统计口径\n\n- 嵌入计数四口径分离：doc_encode_calls（文档预编码，语料准备，跨实验组共享）/ query_encode_calls（查询编码）/ request_reuse_hits（请求内复用）/ cross_request_cache_hits（跨请求缓存命中，评测中恒 0：每案例独立请求作用域，业务中存在持久缓存时大于 0）。\n- 每个实验组独立 EmbeddingStats 与查询向量缓存；冷启动（每组第一个案例 cold_start_latency_ms）与预热（warm P50/P95）分开统计。\n- 越权分类：表/知识/模板按 authorized_ids 等值判定；列按其所属表授权推导（数据集 authorized_ids 不含列 ID）；桥接表为图谱补全引入的新表单独计数。\n- 空相关集合的指标分母只计有标注样本（有效样本数见「每指标有效样本数」表）。\n- 与真实业务编排的固定差异：图谱种子只用融合表候选（真实业务叠加 _TABLE_LEXICAL_HINTS 词面种子，评测层不引入业务词典）；数据源方言由语料模板多数派推导；重排 top_n 取候选总数（真实默认 20）；RRF top_k 取融合候选总数（真实默认 50）；未启用 apply_type_quota 类型配额。\n\n## 一、消融对照\n\n| 模式 | Table R@1 | Table R@5 | Table R@10 | 完整召回@10 | Column R@5 | Knowledge R@10 | NDCG@K | MRR@K | Few-shot Hit | 越权率 | 路径有效率 | 通道调用 d/b/e,rrf,graph,rerank,few_shot | miss/rank/join | 状态 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n| hybrid_rrf_graph | 0.5000 | 1.0000 | 1.0000 | 1.0000 | 0.6000 | 1.0000 | 0.8695 | 0.8333 | 1.0000 | 0.0000 | 1.0000 | 36/12/12,12,12,0,0 | 0/0/0 | ok |\n| hybrid_rrf_graph_rerank | 0.5000 | 1.0000 | 1.0000 | 1.0000 | 0.6000 | 1.0000 | 0.8764 | 0.8333 | 1.0000 | 0.0000 | 1.0000 | 36/12/12,12,12,12,0 | 0/0/0 | ok |\n| full | 0.5000 | 1.0000 | 1.0000 | 1.0000 | 0.6000 | 1.0000 | 0.8764 | 0.8333 | 1.0000 | 0.0000 | 1.0000 | 36/12/12,12,12,12,12 | 0/0/0 | ok |\n\n## 二、Embedding 统计（按实验组独立）\n\n| 模式 | query_encode_calls | request_reuse_hits | reuse_rate | cross_request_cache_hits | encode_time_ms | 冷启 P50/P95(warm) ms |\n|---|---|---|---|---|---|---|\n| hybrid_rrf_graph | 12 | 24 | 0.6667 | 0 | 0.63 | 11.69 / 8.32 / 10.53 |\n| hybrid_rrf_graph_rerank | 12 | 24 | 0.6667 | 0 | 0.63 | 7.76 / 9.43 / 19.65 |\n| full | 12 | 24 | 0.6667 | 0 | 0.88 | 118.24 / 17.79 / 25.50 |\n\n全量文档预编码（doc_encode_calls，语料准备、跨组共享）：185\n\n## 三、阶段二：最终 Prompt 注入（真实 select_prompt_tables + select_context 链路）\n\n| 模式 | final_table_recall(n=) | final_column_recall(n=) | 桥接保留(n=) | JOIN 字段保留(n=) | 指标保留(n=) | FS 命中(n=) | 无关比例 | prompt_chars(估) | 融合→注入/裁剪 | few_shot_calls |\n|---|---|---|---|---|---|---|---|---|---|---|\n| hybrid_rrf_graph | 1.0000 (n=10) | 1.0000 (n=10) | 1.0000 (n=3) | 1.0000 (n=12) | 1.0000 (n=3) | 0.0000 (n=1) | 0.6674 | 5144 | 407→376 (grounding 裁剪 0，表裁剪 0) | 0 |\n| hybrid_rrf_graph_rerank | 1.0000 (n=10) | 1.0000 (n=10) | 1.0000 (n=3) | 1.0000 (n=12) | 1.0000 (n=3) | 0.0000 (n=1) | 0.6674 | 5144 | 407→376 (grounding 裁剪 0，表裁剪 0) | 0 |\n| full | 1.0000 (n=10) | 1.0000 (n=10) | 1.0000 (n=3) | 1.0000 (n=12) | 1.0000 (n=3) | 1.0000 (n=1) | 0.6871 | 5144 | 407→406 (grounding 裁剪 0，表裁剪 0) | 12 |\n\n## 四、分组指标（table_recall@5 / ndcg@10）\n\n| 模式 | 全量(n=) | 困难 hard(n=) | 跨表 join(n=) |\n|---|---|---|---|\n| hybrid_rrf_graph | R@5=1.0000 NDCG=0.8695 (n=12) | R@5=1.0000 NDCG=0.7583 (n=5) | R@5=1.0000 NDCG=0.7583 (n=3) |\n| hybrid_rrf_graph_rerank | R@5=1.0000 NDCG=0.8764 (n=12) | R@5=1.0000 NDCG=0.7814 (n=5) | R@5=1.0000 NDCG=0.7814 (n=3) |\n| full | R@5=1.0000 NDCG=0.8764 (n=12) | R@5=1.0000 NDCG=0.7814 (n=5) | R@5=1.0000 NDCG=0.7814 (n=3) |\n\n## 五、大规模变体（>30 表触发真实筛选路径）\n\n- 未启用（--large-corpus 开关关闭或无可用阶段二工件）。\n\n## 六、每指标有效样本数（首个完成模式口径；逐模式见 JSON extended_metrics.metric_sample_sizes）\n\n- hybrid_rrf_graph：table_recall@5=n=10，table_recall@10=n=10，table_complete_recall@10=n=10，column_recall@5=n=10，column_recall@10=n=10，knowledge_recall@10=n=6，few_shot_hit_rate=n=1，join_coverage=n=3，ndcg@10=n=10，join_path_valid_rate=n=89\n\n## 七、诚实披露与局限\n\n1. 全部使用确定性 Fake Embedding（fake_embedding=true）时，Dense 通道语义质量不代表真实嵌入下的表现；真实嵌入路径已预留（--real-embedding）。\n2. 图谱补全种子只用融合表候选；真实业务还会叠加 _TABLE_LEXICAL_HINTS 词面种子，本运行器不引入业务词典，多跳召回可能低于真实链路。\n3. 数据源方言由语料 SQL 模板多数派推导（并列取字典序最小），Few-shot 方言过滤受此近似影响，非相关方言模板不会注入。\n4. 重排 top_n 取候选总数、RRF top_k 不截断、未启用 apply_type_quota：阶段一指标基于完整候选集合，与真实业务默认配置存在编排差异（见统计口径）。\n5. prompt_chars 为 len() 估算值（Schema 渲染 + grounding 候选成本 + 枚举 JSON），不含指令模板与提示词框架。\n6. 大规模变体干扰表由语料派生（合成无关表），只进入阶段二候选表集合，不影响检索通道与授权统计。\n7. stale_leak_count 合计=30：过期知识仍被召回——语料为静态快照，未模拟删除/更新事件的索引失效，属遗留改进项。\n8. 越权分类合计（全模式）：{\"table\": 0, \"column\": 0, \"knowledge\": 0, \"template\": 0, \"bridge_table\": 0}——全部为 0，红线达标。\n\n## 八、重复运行方式\n\n```bash\n# 正式评测（7 模式全量 + 组顺序随机化 + 大规模变体）\npython -m tests.evaluators.hybrid_rag_eval --dataset tests/evaluators/rag_dataset.json \\\n    --modes baseline,dense_only,bm25_only,hybrid_rrf,hybrid_rrf_graph,hybrid_rrf_graph_rerank,full \\\n    --k 10 --output docs/eval/hybrid_rag_report.json --shuffle-seed 42 --large-corpus\n\n# 调参集（验证权重/参数用，禁止用于报告最终数值）\npython -m tests.evaluators.hybrid_rag_eval --dataset tests/evaluators/rag_dataset_tuning.json \\\n    --modes hybrid_rrf_graph,hybrid_rrf_graph_rerank,full --k 10 --output docs/eval/hybrid_rag_tuning_report.json\n```\n"
+}

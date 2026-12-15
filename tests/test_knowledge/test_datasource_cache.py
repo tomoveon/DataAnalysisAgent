@@ -281,8 +281,12 @@ class TestLocalDatasourceCache:
 
         fingerprint = "d" * 64
         cache_file = tmp_path / f"{fingerprint}.json"
+        # 载荷版本对齐当前 _CACHE_VERSION：本用例针对「缺 created_at」的损坏路径，
+        # 版本不匹配（旧值 1 vs 新版本）会提前触发版本隔离，掩盖被测行为。
+        from src.knowledge.datasource_cache import _CACHE_VERSION
+
         cache_file.write_text(json.dumps({
-            "version": 1,
+            "version": _CACHE_VERSION,
             "fingerprint": fingerprint,
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
             "entries": [],
@@ -334,7 +338,10 @@ class TestRedisDatasourceCache:
 
         restored = await cache.get(fingerprint)
 
-        key = f"tests:datasource:v1:{fingerprint}"
+        # 键前缀从模块常量派生：_CACHE_VERSION bump（如 v1→v2）时无需逐处改硬编码。
+        from src.knowledge.datasource_cache import _CACHE_VERSION
+
+        key = f"tests:datasource:v{_CACHE_VERSION}:{fingerprint}"
         assert restored is None
         client.get.assert_awaited_once_with(key)
         client.delete.assert_awaited_once_with(key)
@@ -410,7 +417,9 @@ class TestRedisDatasourceCache:
         restored = await cache.get(fingerprint)
         deleted = await cache.delete(fingerprint)
 
-        assert key == f"tests:datasource:v1:{fingerprint}"
+        from src.knowledge.datasource_cache import _CACHE_VERSION
+
+        assert key == f"tests:datasource:v{_CACHE_VERSION}:{fingerprint}"
         assert restored is not None and restored[0].table_name == "orders"
         assert deleted is True
         client.delete.assert_awaited_once_with(key)

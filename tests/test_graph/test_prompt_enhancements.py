@@ -110,6 +110,10 @@ class TestRetrieveSchemaContext:
             "target_table": "users",
             "join_key": "orders.user_id = users.id",
             "relation_type": "many_to_one",
+            # spec/62：TableRelation 扩展字段（旧数据回退默认值）。
+            "target_column": "",
+            "source": "foreign_key",
+            "confidence": 1.0,
         }]
         assert result["business_rules_text"] == "GMV 只统计 paid 订单"
         assert result["few_shot_examples"][0]["sql"] == "SELECT COUNT(*) FROM orders"
