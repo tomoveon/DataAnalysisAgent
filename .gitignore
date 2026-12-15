@@ -73,3 +73,6 @@ data/generated/
 
 # Superpowers brainstorming 视觉稿工作区（本地预览产物，不入库）
 .superpowers/
+
+# 本地嵌入模型（真实模型验收用，不入库）
+models/

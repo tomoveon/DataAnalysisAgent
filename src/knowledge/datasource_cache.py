@@ -17,7 +17,10 @@ from src.logging_config import get_logger
 
 logger = get_logger(__name__)
 
-_CACHE_VERSION = 1
+# v2（Hybrid RAG，spec/62 §5）：TableRelation 新增 target_column/source/confidence 字段，
+# 旧缓存条目（v1）的 foreign_keys 元数据缺这三个字段，反序列化会退化为只有 join_key 单列的
+# 关系边，因此 bump 版本号使旧条目整体失效、由 SchemaManager 全量重建。
+_CACHE_VERSION = 2
 _FINGERPRINT_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _DIALECT_ALIASES = {
     "postgresql": "postgres",

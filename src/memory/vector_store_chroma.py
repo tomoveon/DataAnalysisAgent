@@ -152,30 +152,97 @@ class ChromaVectorStore(VectorStore):
     # ── 检索 ──
 
     async def search(self, query: str, top_k: int = 5,
-                     filters: MetadataFilters | None = None) -> list[VectorSearchResult]:
+                     filters: MetadataFilters | None = None, *,
+                     query_vector: list[float] | None = None) -> list[VectorSearchResult]:
         """语义向量搜索。
 
         Args:
             query: 搜索查询文本
             top_k: 返回结果数上限（内部限制 ≤50）
             filters: metadata 精确过滤条件
+            query_vector: 可选的外部查询向量；非 None 时跳过文本编码直接用该向量，
+                Chroma 检索失败（如维度不符）时记录 warning 并回退文本编码路径，
+                保证请求成功
 
         Returns: VectorSearchResult 列表，按 score 降序
         """
         top_k = min(top_k, 50)
         where = _build_where(filters)
-        # Chroma 与 embedding 都是同步实现：offload 到线程，避免阻塞事件循环并让超时可控。
-        raw = await asyncio.to_thread(self._query_sync, query, top_k, where)
+        if query_vector is not None:
+            try:
+                # Chroma 与 embedding 都是同步实现：offload 到线程，避免阻塞事件循环并让超时可控。
+                raw = await asyncio.to_thread(self._query_sync, query, top_k, where, query_vector)
+                return _parse_results(raw)
+            except Exception as exc:
+                logger.warning(
+                    "Chroma 外部查询向量检索失败，回退文本编码路径",
+                    fallback=True,
+                    vector_dim=len(query_vector),
+                    error=str(exc),
+                )
+        raw = await asyncio.to_thread(self._query_sync, query, top_k, where, None)
         return _parse_results(raw)
 
     # 方法作用：在线程中执行同步向量查询，保持事件循环可响应取消与超时。
-    # Args: self - 当前 ChromaVectorStore；query - 查询文本；top_k - 结果数量；where - 已构造过滤条件。
+    # Args: self - 当前 ChromaVectorStore；query - 查询文本；top_k - 结果数量；where - 已构造过滤条件；query_vector - 外部查询向量，None 时走文本编码路径。
     # Returns: Chroma 原始查询结果。
-    def _query_sync(self, query: str, top_k: int, where: Any) -> Any:
+    def _query_sync(self, query: str, top_k: int, where: Any,
+                    query_vector: list[float] | None = None) -> Any:
+        if query_vector is not None:
+            # Chroma 原生支持显式查询向量，跳过文本编码。
+            return self._col.query(query_embeddings=[query_vector], n_results=top_k, where=where)
         if self._embed:
             emb = self._embed(query)
             return self._col.query(query_embeddings=[emb], n_results=top_k, where=where)
         return self._col.query(query_texts=[query], n_results=top_k, where=where)
+
+    # 方法作用：用当前生效的嵌入函数编码查询文本，供请求级向量复用。
+    # Args: self - 当前 ChromaVectorStore；text - 查询文本。
+    # Returns: 嵌入向量；无嵌入能力或编码失败时返回 None（调用方回退文本检索），不抛异常。
+    async def embed_query(self, text: str) -> list[float] | None:
+        if self._embed is not None:
+            try:
+                # 编码在线程中执行，保持事件循环不被阻塞。
+                return await asyncio.to_thread(self._embed, text)
+            except Exception as exc:
+                logger.warning(
+                    "Chroma 注入嵌入函数编码失败，调用方回退文本检索",
+                    fallback=True,
+                    text_length=len(text),
+                    error=str(exc),
+                )
+                return None
+        embed_fn = getattr(self._col, "_embedding_function", None)
+        if embed_fn is None:
+            logger.debug("Chroma Collection 未配置嵌入函数，回退文本检索", fallback=True)
+            return None
+        try:
+            # Collection 嵌入函数接受文本列表，返回等长向量列表。
+            vectors = await asyncio.to_thread(embed_fn, [text])
+        except Exception as exc:
+            logger.warning(
+                "Chroma Collection 嵌入函数编码失败，调用方回退文本检索",
+                fallback=True,
+                text_length=len(text),
+                error=str(exc),
+            )
+            return None
+        if not vectors:
+            logger.warning("Chroma 嵌入函数返回空结果，回退文本检索",
+                           fallback=True, text_length=len(text))
+            return None
+        return list(vectors[0])
+
+    # 方法作用：返回 Chroma 后端嵌入配置的稳定指纹（集合名 + 生效嵌入函数类型）。
+    # Args: self - 当前 ChromaVectorStore。
+    # Returns: 稳定指纹字符串，作为请求级向量缓存的键前缀。
+    def embedding_fingerprint(self) -> str:
+        collection_name = str(getattr(self._col, "name", "") or "unknown")
+        embed = self._embed
+        if embed is None:
+            embed = getattr(self._col, "_embedding_function", None)
+        embed_name = type(embed).__name__ if embed is not None else "none"
+        return f"chroma:{collection_name}:{embed_name}"
 
     async def get_by_id(self, entry_id: str) -> VectorEntry | None:
         """按 ID 精确获取单条。

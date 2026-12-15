@@ -64,9 +64,36 @@ class LongTermMemoryStore:
         )
         try:
             store = await self._vector()
+            # 请求级向量复用（spec/62 §4.3）：三个可见范围共用一次编码。
+            # 通过 getattr 防御旧后端：无 embed_query 或编码失败时维持原文本检索路径。
+            query_vector: list[float] | None = None
+            embed_query = getattr(store, "embed_query", None)
+            if embed_query is not None:
+                from src.memory.embedding_cache import embed_query_cached
+
+                try:
+                    query_vector = await embed_query_cached(store, query)
+                except Exception as exc:
+                    logger.warning(
+                        "长期记忆查询向量编码失败，回退文本检索",
+                        fallback=True,
+                        text_length=len(query),
+                        error=str(exc),
+                    )
+            logger.debug(
+                "长期记忆查询向量就绪",
+                has_vector=query_vector is not None,
+                vector_dim=len(query_vector) if query_vector else 0,
+            )
             results = []
             for filters in self._visible_filters(current_identity, memory_type):
-                results.extend(await store.search(query, top_k=limit, filters=filters))
+                if query_vector is None:
+                    results.extend(await store.search(query, top_k=limit, filters=filters))
+                else:
+                    # query_vector 只作为关键字参数传递，保持旧调用形态兼容。
+                    results.extend(await store.search(
+                        query, top_k=limit, filters=filters, query_vector=query_vector,
+                    ))
 
             selected: dict[str, tuple[float, LongTermMemory]] = {}
             expired_ids: list[str] = []

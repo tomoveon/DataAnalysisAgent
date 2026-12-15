@@ -125,6 +125,10 @@ class AnalysisState(TypedDict, total=False):
     """轻量表结构（name/description/columns），用于拼入 LLM Prompt。
     —— retrieve_schema 写，generate_sql 读"""
 
+    schema_join_paths: Annotated[list[dict], UntrackedValue]
+    """混合检索补全的多跳 JOIN 路径（spec/62），含桥接表与两端字段映射。
+    —— retrieve_schema 写，generate_sql 读（Prompt 裁剪保护）"""
+
     # ── Prompt 增强层（Phase 2）────────────────────
     few_shot_examples: Annotated[list[dict], UntrackedValue]
     business_rules_text: Annotated[str, UntrackedValue]

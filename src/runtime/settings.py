@@ -19,6 +19,8 @@ LIVE_FIELDS = frozenset(
         "max_", "context_", "attribution_", "analysis_data_", "prompt_budget_",
         # SQL 画像/探查与键列判断全是无状态预算项，热改后下一次请求即生效。
         "sql_profiling_", "sql_probe_", "schema_key_detection_", "web_search_",
+        # 混合检索参数同样无状态，热改后下一次检索生效（spec/62）。
+        "retrieval_",
     ))
     or name in {
         "login_max_per_hour", "login_lockout_threshold", "login_lockout_minutes",

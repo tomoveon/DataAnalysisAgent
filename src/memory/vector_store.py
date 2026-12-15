@@ -51,6 +51,17 @@ class VectorStore(ABC):
     实现类需覆盖全部抽象方法。
     调用方通过 get_vector_store() 工厂获取实例，
     不直接依赖具体实现。
+
+    外部向量契约（spec/62 §4.3 请求级向量复用）：
+    - search 的 query_vector 为可选关键字参数：非 None 时实现应跳过内部文本编码
+      直接用该向量检索；为 None 时行为与旧版完全一致（后端自行编码 query 文本）。
+    - 不支持外部向量的实现应忽略 query_vector 走文本编码路径，不得抛错；
+      向量维度与集合不符或检索失败时，实现必须记录 warning（fallback=true）
+      并回退文本编码路径，保证请求成功。
+    - embed_query 暴露后端自身模型的编码能力，供请求级缓存复用；无嵌入能力或
+      编码失败时返回 None 而不是抛异常，调用方据此回退文本检索。
+    - embedding_fingerprint 标识嵌入模型配置，作为请求级向量缓存的键前缀，
+      不同模型配置的向量不得互相复用。
     """
 
     # ── 检索 ──
@@ -59,6 +70,8 @@ class VectorStore(ABC):
     async def search(
         self, query: str, top_k: int = 5,
         filters: MetadataFilters | None = None,
+        *,
+        query_vector: list[float] | None = None,
     ) -> list[VectorSearchResult]:
         """语义向量搜索，按相似度降序返回 top_k 条。
 
@@ -66,10 +79,32 @@ class VectorStore(ABC):
             query: 搜索查询文本
             top_k: 返回结果数上限（内部限制 ≤50）
             filters: metadata 过滤，支持等值、not: 前缀和 {"$ne": value}
+            query_vector: 可选的外部查询向量；None 时由后端自行编码 query 文本
+                （与旧版行为完全一致），非 None 时跳过内部编码直接用该向量；
+                不支持或维度不符时实现必须回退文本编码路径，不得让请求失败
 
         Returns: 相关结果列表，已按 score 降序排列
         """
         ...
+
+    # 方法作用：用当前后端配置的嵌入模型编码查询文本，供请求级向量复用。
+    # Args: text - 查询文本。
+    # Returns: 后端模型编码的向量；后端无嵌入能力（如未配置模型）或编码失败时
+    #   返回 None，不抛异常，调用方据此回退文本检索。
+    async def embed_query(self, text: str) -> list[float] | None:
+        logger.debug(
+            "VectorStore 默认 embed_query 无嵌入能力",
+            backend=type(self).__name__,
+            text_length=len(text),
+        )
+        return None
+
+    # 方法作用：返回后端嵌入模型配置的稳定指纹，作为请求级向量缓存的键前缀。
+    # Args: 无。
+    # Returns: 默认实现只含类名；各后端应覆写为「后端类型 + 模型路径/集合维度」，
+    #   保证不同模型配置的向量不会互相复用。
+    def embedding_fingerprint(self) -> str:
+        return type(self).__name__
 
     @abstractmethod
     async def get_by_id(self, entry_id: str) -> VectorEntry | None:

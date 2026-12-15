@@ -33,6 +33,7 @@ async def retrieve_schema_node(state: AnalysisState) -> dict:
     datasource_name = contexts.routing.datasource
     tenant_id, _ = resolve_request_identity(state)
     schema = state.get("resolved_schema")
+    join_paths: list[dict] = []
 
     if schema is None:
         try:
@@ -50,6 +51,15 @@ async def retrieve_schema_node(state: AnalysisState) -> dict:
         except Exception as e:
             logger.warning("Schema 检索失败", error=str(e), exc_info=True)
             schema = None
+        # 混合筛选产出的多跳 JOIN 路径（spec/62）：与 get_or_fetch_schema 同任务读取。
+        if schema is not None:
+            try:
+                from src.knowledge.schema_manager import get_request_join_paths
+
+                join_paths = [path.model_dump() for path in get_request_join_paths()]
+            except Exception as exc:
+                logger.debug("JOIN 路径读取失败，忽略", error=type(exc).__name__)
+                join_paths = []
         if schema is None:
             try:
                 from src.datasource.registry import get_registry
@@ -166,6 +176,26 @@ async def retrieve_schema_node(state: AnalysisState) -> dict:
         if str(rule.get("content", "") if isinstance(rule, dict) else rule).strip()
     )
     few_shot_examples = list(getattr(schema, "sql_templates", []) or []) if schema else []
+    # 动态 Few-shot（spec/62 任务 7）：full 模式下从长期记忆检索经过验证的历史 SQL 示例。
+    if schema is None:
+        join_paths = list(state.get("schema_join_paths", []) or [])
+    try:
+        from src.config import get_settings
+
+        retrieval_mode = str(getattr(get_settings(), "retrieval_mode", "baseline") or "baseline")
+    except Exception as exc:
+        # 降级路径必须留痕：配置读取失败时回退 baseline（不做动态 Few-shot）。
+        logger.debug("检索模式读取失败，回退 baseline", error=type(exc).__name__)
+        retrieval_mode = "baseline"
+    if retrieval_mode == "full" and should_load:
+        few_shot_examples = await _load_dynamic_few_shot(
+            state,
+            contexts,
+            datasource_name,
+            dialect,
+            tables,
+            tenant_id,
+        )
     memory_text = str(state.get("long_term_memories_text", "") or "").strip()
     merged_context = "\n\n---\n\n".join(
         # 业务知识是当前问题的 grounding，必须先于可选长期记忆进入有限预算。
@@ -192,6 +222,9 @@ async def retrieve_schema_node(state: AnalysisState) -> dict:
                  "target_table": relation.target_table,
                  "join_key": relation.join_key,
                  "relation_type": relation.relation_type,
+                 "target_column": getattr(relation, "target_column", "") or "",
+                 "source": getattr(relation, "source", "foreign_key") or "foreign_key",
+                 "confidence": float(getattr(relation, "confidence", 1.0) or 1.0),
              } for relation in (getattr(t, "relations", []) or [])],
              "row_count_estimate": getattr(t, "row_count_estimate", 0),
              "partition_key": getattr(t, "partition_key", "")}
@@ -200,6 +233,7 @@ async def retrieve_schema_node(state: AnalysisState) -> dict:
         "few_shot_examples": few_shot_examples[:5],
         "business_rules_text": business_rules_text,
         "enum_dictionary": enum_dictionary,
+        "schema_join_paths": join_paths,
         "long_term_memories_text": merged_context,
         "activated_knowledge": knowledge_sources,
         "conversation_history": history,
@@ -345,6 +379,59 @@ async def _load_knowledge_context(datasource: str, query: str) -> str:
     except Exception as e:
         logger.error("知识库检索失败", error=str(e), exc_info=True)
         return ""
+
+
+# 方法作用：动态 Few-shot 检索——从长期记忆与混合检索候选中选择历史 SQL 示例（spec/62 任务 7）。
+# Args: state - 当前图状态；contexts - 请求上下文；datasource - 数据源；dialect - 方言；tables - 授权表；tenant_id - 租户。
+# Returns: generate_sql grounding 兼容的示例字典列表（已脱敏、已过滤、0~max 条）。
+async def _load_dynamic_few_shot(
+    state: AnalysisState,
+    contexts: Any,
+    datasource: str,
+    dialect: str,
+    tables: list,
+    tenant_id: int,
+) -> list[dict]:
+    try:
+        from src.config import get_settings
+        from src.knowledge.few_shot_retriever import FewShotRetriever, examples_to_state
+        from src.knowledge.retrieval_contracts import FewShotConfig
+        from src.memory.long_term_store import get_long_term_memory_store
+
+        settings = get_settings()
+        config = FewShotConfig(
+            max_examples=int(getattr(settings, "retrieval_few_shot_max", 3)),
+            min_confidence=float(getattr(settings, "retrieval_few_shot_min_confidence", 0.6)),
+        )
+        memory_store = await get_long_term_memory_store()
+        retriever = FewShotRetriever(config, memory_store)
+        identity = {
+            "tenant_id": tenant_id,
+            "user_id": getattr(contexts.request, "user_id", 0) or 0,
+            "role": getattr(contexts.request, "user_role", "") or "",
+        }
+        schema_tables = {str(t.name).lower() for t in tables}
+        examples = await retriever.retrieve(
+            contexts.request.user_query,
+            dialect=dialect,
+            datasource=datasource,
+            identity=identity,
+            schema_tables=schema_tables,
+        )
+        state_examples = examples_to_state(examples)
+        logger.info(
+            "动态 Few-shot 检索完成",
+            selected=len(state_examples),
+            sources=[example.source for example in examples],
+        )
+        return state_examples
+    except Exception as exc:
+        logger.warning(
+            "动态 Few-shot 检索失败，回退快照模板",
+            error=type(exc).__name__,
+            reason=str(exc)[:120],
+        )
+        return list(getattr(state.get("resolved_schema"), "sql_templates", []) or []) if state.get("resolved_schema") else []
 
 
 # 方法作用：生成前端可展示的知识来源摘要，避免把完整知识正文写回结果卡片。

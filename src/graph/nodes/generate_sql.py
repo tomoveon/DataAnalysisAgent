@@ -347,12 +347,26 @@ def _data_probe_context_scope(context: Any):
 
 
 # 方法作用：键列保护可能让渲染重新超预算，从末位裁剪选中表。
-# Args: tables - 已裁剪表列表；dialect - 方言；max_chars - 详细 Schema 上限。
+# Args: tables - 已裁剪表列表；dialect - 方言；max_chars - 详细 Schema 上限；protected_tables - JOIN 路径必需表（小写集合，永不裁剪）。
 # Returns: 不超过字符预算的表列表；至少保留第一张表。
-def _fit_prompt_tables_budget(tables: list[dict], dialect: str, max_chars: int) -> list[dict]:
+def _fit_prompt_tables_budget(
+    tables: list[dict],
+    dialect: str,
+    max_chars: int,
+    protected_tables: set[str] | None = None,
+) -> list[dict]:
     selected = list(tables)
+    protected = protected_tables or set()
     while len(selected) > 1 and len(format_schema_for_prompt(selected, dialect)) > max_chars:
-        selected.pop()
+        # JOIN 路径必需表从尾部跳过，优先牺牲非路径表（spec/62 §5）。
+        popped = False
+        for index in range(len(selected) - 1, 0, -1):
+            if str(selected[index].get("name", "") or "").lower() not in protected:
+                selected.pop(index)
+                popped = True
+                break
+        if not popped:
+            break
     return selected
 
 
@@ -480,13 +494,16 @@ def _filter_authorized_tables(tables: list[dict], allowed_columns: list[str]) ->
 
 
 # 方法作用：启用标记下的生成准备：键列判断 → 裁剪保护 → 画像预取。
-# Args: contexts - 只读上下文分组；tables - 完整授权表；prompt_tables - 原规则选中的表；query - 用户问题。
+# Args: contexts - 只读上下文分组；tables - 完整授权表；prompt_tables - 原规则选中的表；query - 用户问题；
+#       protected_tables - JOIN 必需表（小写集合）；protected_columns - {小写表名: 必保列集合}。
 # Returns: SqlIntelligence；任何失败都降级为原始 Prompt。
 async def _prepare_sql_intelligence(
     contexts: Any,
     tables: list[dict],
     prompt_tables: list[dict],
     query: str,
+    protected_tables: set[str] | None = None,
+    protected_columns: dict[str, set[str]] | None = None,
 ) -> SqlIntelligence:
     """只在真实身份一致且能定位当前数据源授权时启用；取消向上传播。"""
     unchanged = SqlIntelligence(prompt_tables=prompt_tables)
@@ -572,8 +589,17 @@ async def _prepare_sql_intelligence(
         logger.warning("键列判断失败，按无提示继续", error_type=type(exc).__name__)
         hints = {}
     hinted_tables = apply_key_hints(authorized_full, hints or {})
-    pruned = [_prune_prompt_table_columns(table, query) for table in hinted_tables]
-    pruned = _fit_prompt_tables_budget(pruned, dialect, _PROMPT_SCHEMA_MAX_CHARS)
+    pruned = [
+        _prune_prompt_table_columns(
+            table, query, extra_required=(protected_columns or {}).get(
+                str(table.get("name", "") or "").lower()
+            )
+        )
+        for table in hinted_tables
+    ]
+    pruned = _fit_prompt_tables_budget(
+        pruned, dialect, _PROMPT_SCHEMA_MAX_CHARS, protected_tables=protected_tables
+    )
     profile_text = ""
     if settings["enabled"]:
         kept_names = {str(table.get("name", "") or "").strip() for table in pruned}
@@ -705,18 +731,32 @@ async def generate_sql_node(state: AnalysisState, config: RunnableConfig) -> dic
         }
 
     # 表结构 → Markdown 格式（用于 Prompt）；白名单使用完整授权表，详细 Schema 按问题裁剪。
+    # JOIN 路径保护（spec/62 任务 5）：混合检索补全的桥接表与两端字段在裁剪时永不被丢弃。
+    join_paths = [
+        path for path in (state.get("schema_join_paths", []) or []) if isinstance(path, dict)
+    ]
+    protected_tables, protected_columns, join_gap_note = _join_path_protections(join_paths, tables)
     prompt_tables = select_prompt_tables(
         tables,
         query,
         dialect=dialect,
         max_chars=_PROMPT_SCHEMA_MAX_CHARS,
+        protected_tables=protected_tables,
+        protected_columns=protected_columns,
     )
     # 启用 SQL 智能时：先按原规则确定选中表，再取完整列做键列判断与画像，最后重新裁剪。
     # 未写入服务端标记的调用（报表/后台/直接节点调用）完全走原路径，零新增调用。
     data_profile_text = ""
     probe_context: Any | None = None
     if _sql_intelligence_enabled(config):
-        intelligence = await _prepare_sql_intelligence(contexts, tables, prompt_tables, query)
+        intelligence = await _prepare_sql_intelligence(
+            contexts,
+            tables,
+            prompt_tables,
+            query,
+            protected_tables=protected_tables,
+            protected_columns=protected_columns,
+        )
         prompt_tables = intelligence.prompt_tables
         data_profile_text = intelligence.data_profile
         probe_context = intelligence.probe_context
@@ -728,13 +768,17 @@ async def generate_sql_node(state: AnalysisState, config: RunnableConfig) -> dic
         prompt_tables=len(prompt_tables),
         schema_chars=len(schema_text),
         whitelist_chars=len(table_whitelist),
+        protected_tables=len(protected_tables),
+        join_paths=len(join_paths),
     )
     # 获取该方言的 SQL 语法速查表
     dialect_hint = get_dialect_cheatsheet(dialect)
     # 技能系统注入的额外 Prompt（Phase 2）
     skill_prompt = state.get("skill_prompt_override", "")
     # 业务规则、知识命中、枚举和已验证示例统一组装为证据块
-    grounding_context = build_sql_grounding_context(state)
+    grounding_context = build_sql_grounding_context(
+        state, prompt_tables=prompt_tables, join_gap_note=join_gap_note
+    )
 
     # ── 重试时的错误上下文 ──
     error_context = build_retry_context(state, retry, tables)
@@ -1149,11 +1193,63 @@ def _bounded_explain_errors(explain_errors: list[dict]) -> tuple[list[dict], int
     return rendered, omitted
 
 
+# 方法作用：从混合检索补全的 JOIN 路径中提取裁剪保护集合与缺口说明。
+# Args: join_paths - state.schema_join_paths（dict 形式）；tables - 完整授权表。
+# Returns: (保护表小写集合, {小写表名: 必保列集合}, 缺口说明文本)。
+def _join_path_protections(
+    join_paths: list[dict[str, Any]], tables: list[dict]
+) -> tuple[set[str], dict[str, set[str]], str]:
+    protected_tables: set[str] = set()
+    protected_columns: dict[str, set[str]] = {}
+    missing: list[str] = []
+    known_tables = {
+        str(table.get("name", "") or "").lower()
+        for table in tables
+        if isinstance(table, dict)
+    }
+    for path in join_paths:
+        path_tables = [str(name or "") for name in (path.get("tables") or [])]
+        for name in path_tables:
+            lowered = name.lower()
+            if lowered and lowered in known_tables:
+                protected_tables.add(lowered)
+        for edge in path.get("edges") or []:
+            if not isinstance(edge, dict):
+                continue
+            from_table = str(edge.get("from_table", "") or "").lower()
+            from_column = str(edge.get("from_column", "") or "").lower()
+            to_table = str(edge.get("to_table", "") or "").lower()
+            to_column = str(edge.get("to_column", "") or "").lower()
+            if from_table and from_column and from_table in known_tables:
+                protected_columns.setdefault(from_table, set()).add(from_column)
+            if to_table and to_column and to_table in known_tables:
+                protected_columns.setdefault(to_table, set()).add(to_column)
+        if path.get("incomplete"):
+            missing.extend(
+                str(name) for name in (path.get("missing_tables") or []) if name
+            )
+    gap_note = ""
+    if missing:
+        gap_note = (
+            "以下表在授权 Schema 中无法通过已知关联连接到当前查询表集合，"
+            "若业务上确实相关请人工确认关联字段：" + "、".join(sorted(set(missing)))
+        )
+    return protected_tables, protected_columns, gap_note
+
+
 # 将 state 中分散的业务证据组装为 SQL 模型可审计的上下文块。
 # Args: state - 当前 LangGraph 分析状态。
 # Returns: 按证据类型分段的文本；无证据时返回明确占位。
-def build_sql_grounding_context(state: AnalysisState) -> str:
-    """组装意图、业务规则、知识命中、枚举字典和已验证 SQL 示例。"""
+def build_sql_grounding_context(
+    state: AnalysisState,
+    prompt_tables: list[dict] | None = None,
+    join_gap_note: str = "",
+) -> str:
+    """组装意图、业务规则、知识命中、枚举字典和已验证 SQL 示例。
+
+    非 baseline 检索模式（spec/62）下：枚举字典按最终 Prompt 表过滤并与
+    Schema 行内枚举去重；Few-shot 数量按配置截断；JOIN 缺口显式标记。
+    """
     from src.graph.context import read_contexts
 
     contexts = read_contexts(state)
@@ -1193,7 +1289,10 @@ def build_sql_grounding_context(state: AnalysisState) -> str:
         knowledge = str(state.get("long_term_memories_text", "") or "").strip()
         if knowledge:
             sections.append(f"### 知识库相关内容\n{knowledge}")
+        if join_gap_note:
+            sections.append(f"### JOIN 路径缺口\n{join_gap_note}")
         enum_dictionary = state.get("enum_dictionary", {}) or {}
+        enum_dictionary = _filter_grounding_enums(state, enum_dictionary, prompt_tables)
         if enum_dictionary:
             sections.append(
                 "### 字段合法枚举\n" + json.dumps(
@@ -1201,9 +1300,10 @@ def build_sql_grounding_context(state: AnalysisState) -> str:
                 )
             )
         examples = state.get("few_shot_examples", []) or []
+        few_shot_limit = _resolve_few_shot_limit()
         if examples:
             formatted_examples: list[str] = []
-            for index, example in enumerate(examples[:3], start=1):
+            for index, example in enumerate(examples[:few_shot_limit], start=1):
                 if not isinstance(example, dict):
                     continue
                 question = str(example.get("question", "") or "").strip()
@@ -1224,6 +1324,69 @@ def build_sql_grounding_context(state: AnalysisState) -> str:
     except Exception as exc:
         logger.error("组装 SQL 证据上下文失败", error=str(exc), exc_info=True)
         raise
+
+
+# 方法作用：非 baseline 模式下按最终 Prompt 表过滤枚举字典，并与 Schema 行内枚举去重。
+# Args: state - 当前状态；enum_dictionary - 全量枚举字典；prompt_tables - 最终进 Prompt 的表列表。
+# Returns: 过滤后的枚举字典；baseline 模式或无表信息时原样返回。
+def _filter_grounding_enums(
+    state: AnalysisState,
+    enum_dictionary: dict[str, list[str]],
+    prompt_tables: list[dict] | None,
+) -> dict[str, list[str]]:
+    if not prompt_tables:
+        return enum_dictionary
+    try:
+        from src.config import get_settings
+
+        mode = str(getattr(get_settings(), "retrieval_mode", "baseline") or "baseline")
+    except Exception as exc:
+        # 降级路径必须留痕：配置读取失败时保持原样返回（等同 baseline 行为）。
+        logger.debug("grounding 枚举过滤读取检索模式失败，保持原样", error=type(exc).__name__)
+        return enum_dictionary
+    if mode == "baseline":
+        return enum_dictionary
+    from src.knowledge.context_assembler import filter_enum_dictionary
+
+    selected_tables = {
+        str(table.get("name", "") or "").lower()
+        for table in prompt_tables
+        if isinstance(table, dict)
+    }
+    schema_rendered = {
+        f"{table.get('name', '')}.{column.get('name', '')}".lower()
+        for table in prompt_tables
+        if isinstance(table, dict)
+        for column in table.get("columns", []) or []
+        if isinstance(column, dict) and (column.get("enum_values") or [])
+    }
+    filtered, dropped = filter_enum_dictionary(
+        enum_dictionary,
+        selected_tables,
+        schema_rendered_keys=schema_rendered,
+        budget_chars=2500,
+    )
+    logger.debug(
+        "grounding 枚举过滤完成",
+        before=len(enum_dictionary),
+        after=len(filtered),
+        dropped=len(dropped),
+    )
+    return filtered
+
+
+# 方法作用：读取动态 Few-shot 注入上限（默认 3 保持旧行为）。
+# Args: 无。
+# Returns: Few-shot 示例数量上限。
+def _resolve_few_shot_limit() -> int:
+    try:
+        from src.config import get_settings
+
+        return max(0, min(int(getattr(get_settings(), "retrieval_few_shot_max", 3)), 5))
+    except Exception as exc:
+        # 降级路径必须留痕：配置读取失败时回退默认上限 3（旧行为）。
+        logger.debug("Few-shot 上限读取失败，回退默认值", error=type(exc).__name__)
+        return 3
 
 
 async def _llm_generate(
@@ -1909,9 +2072,13 @@ def _is_internal_schema_column(column: dict[str, Any]) -> bool:
 
 
 # 方法作用：复制并按问题相关性裁剪单张表的列，避免修改授权 Schema。
-# Args: table - 完整授权表；query - 用户问题。
+# Args: table - 完整授权表；query - 用户问题；extra_required - 额外必保列（如 JOIN 路径两端字段）。
 # Returns: 可安全放入 Prompt 的独立表字典。
-def _prune_prompt_table_columns(table: dict[str, Any], query: str) -> dict[str, Any]:
+def _prune_prompt_table_columns(
+    table: dict[str, Any],
+    query: str,
+    extra_required: set[str] | None = None,
+) -> dict[str, Any]:
     copied = copy.deepcopy(table)
     columns = [
         column for column in copied.get("columns", []) or []
@@ -1921,7 +2088,9 @@ def _prune_prompt_table_columns(table: dict[str, Any], query: str) -> dict[str, 
         copied["columns"] = []
         return copied
     table_name = str(copied.get("name", "") or "")
-    required = _required_schema_columns(copied)
+    required = _required_schema_columns(copied) | {
+        str(name or "").strip().lower() for name in (extra_required or set())
+    }
     scored = [
         (_column_match_score(query, column, table_name), index, column)
         for index, column in enumerate(columns)
@@ -1957,7 +2126,9 @@ def _prune_prompt_table_columns(table: dict[str, Any], query: str) -> dict[str, 
 
 
 # 方法作用：按用户问题相关性裁剪详细 Schema，同时保留至少一张可用表。
-# Args: tables - 完整授权表结构；query - 用户问题；dialect - 数据库方言；max_chars - 详细 Schema 上限。
+# Args: tables - 完整授权表结构；query - 用户问题；dialect - 数据库方言；max_chars - 详细 Schema 上限；
+#       protected_tables - JOIN 路径必需表名集合（小写，优先注入且不因预算被裁）；
+#       protected_columns - {小写表名: 必保列名集合}（JOIN 路径两端字段）。
 # Returns: 不超过字符预算的独立表列表；空输入返回空列表。
 def select_prompt_tables(
     tables: list[dict],
@@ -1965,11 +2136,15 @@ def select_prompt_tables(
     *,
     dialect: str = "",
     max_chars: int = _PROMPT_SCHEMA_MAX_CHARS,
+    protected_tables: set[str] | None = None,
+    protected_columns: dict[str, set[str]] | None = None,
 ) -> list[dict]:
     if max_chars <= 0:
         raise ValueError("max_chars 必须大于零")
     if not tables:
         return []
+    protected = {str(name or "").lower() for name in (protected_tables or set())}
+    extra_columns = protected_columns or {}
     query_tokens = _schema_match_tokens(query)
     ranked: list[tuple[int, int, dict]] = []
     for index, table in enumerate(tables):
@@ -1992,6 +2167,9 @@ def select_prompt_tables(
             for column in table.get("columns", []) or []
             if isinstance(column, dict)
         )
+        # JOIN 路径必需表在同级评分下优先注入（spec/62 §5 裁剪保护）。
+        if str(table.get("name", "") or "").lower() in protected:
+            overlap += 10_000
         ranked.append((overlap, -index, table))
     ranked.sort(reverse=True, key=lambda item: (item[0], item[1]))
     if not ranked:
@@ -1999,13 +2177,18 @@ def select_prompt_tables(
 
     selected: list[dict] = []
     for _, _, table in ranked:
-        prompt_table = _prune_prompt_table_columns(table, query)
-        candidate = selected + [prompt_table]
-        rendered = format_schema_for_prompt(candidate, dialect)
+        table_name_lower = str(table.get("name", "") or "").lower()
+        prompt_table = _prune_prompt_table_columns(
+            table, query, extra_required=extra_columns.get(table_name_lower)
+        )
+        rendered = format_schema_for_prompt(selected + [prompt_table], dialect)
+        if table_name_lower in protected:
+            # JOIN 必需表无条件注入（宁可超预算也不输出残缺 JOIN 上下文）。
+            selected.append(prompt_table)
+            continue
         if len(rendered) <= max_chars or not selected:
             selected.append(prompt_table)
-        if selected and len(rendered) > max_chars and len(selected) > 1:
-            selected.pop()
+        else:
             break
     logger.debug(
         "详细 Schema 按表按列裁剪完成",

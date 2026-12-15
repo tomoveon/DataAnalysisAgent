@@ -296,6 +296,33 @@ class MilvusVectorStore(VectorStore):
         vectors = await asyncio.to_thread(encode, [text])
         return vectors[0]
 
+    # 方法作用：用当前配置的嵌入模型编码查询文本，供请求级向量复用。
+    # Args: self - 实例；text - 查询文本。
+    # Returns: 384 维向量；编码失败时返回 None（调用方回退文本检索），不抛异常。
+    async def embed_query(self, text: str) -> list[float] | None:
+        try:
+            return await self._embed(text)
+        except Exception as exc:
+            logger.warning(
+                "Milvus 查询文本编码失败，调用方回退文本检索",
+                fallback=True,
+                text_length=len(text),
+                error=str(exc),
+            )
+            return None
+
+    # 方法作用：返回 Milvus 后端嵌入模型配置的稳定指纹（后端类型 + 模型路径 + 维度）。
+    # Args: self - 实例。
+    # Returns: 稳定指纹字符串，作为请求级向量缓存的键前缀。
+    def embedding_fingerprint(self) -> str:
+        model_path = "all-MiniLM-L6-v2"
+        try:
+            settings = get_settings()
+            model_path = settings.embedding_model_path or "all-MiniLM-L6-v2"
+        except Exception:
+            logger.debug("Milvus 指纹读取嵌入模型路径失败，使用默认值")
+        return f"milvus:{model_path}:{_DIM}"
+
     # 批量编码条目向量：按块经 _run_sync 编码，取消时等当前块线程退出、不再起后续块，写锁不会提前释放。
     # Args: self - 实例；entries - 待写入条目。
     # Returns: 与 entries 一一对应的向量列表，已带 embedding 的条目原样复用。
@@ -398,26 +425,66 @@ class MilvusVectorStore(VectorStore):
     # ── 检索 ──
 
     # 异步执行有界向量检索，不让远程 RPC 阻塞请求事件循环。
-    # Args: self - 实例；query - 查询；top_k - 数量；filters - 元数据条件。
+    # Args: self - 实例；query - 查询；top_k - 数量；filters - 元数据条件；query_vector - 外部查询向量。
     # Returns: 精确过滤后的向量结果。
     async def search(self, query: str, top_k: int = 5,
-                     filters: MetadataFilters | None = None) -> list[VectorSearchResult]:
+                     filters: MetadataFilters | None = None, *,
+                     query_vector: list[float] | None = None) -> list[VectorSearchResult]:
         """执行语义检索并对 metadata 候选做精确过滤。
 
         Args:
             query: 查询文本。
             top_k: 最大返回数。
             filters: metadata 精确过滤条件。
+            query_vector: 可选的外部查询向量；非 None 时跳过文本编码直接用该向量，
+                维度与集合 384 维不符或检索失败时记录 warning 并回退文本编码路径
+                （fallback=true），保证请求成功。
 
         Returns:
             匹配的向量检索结果。
         """
         logger.debug("Milvus search 入口", top_k=top_k, filter_count=len(filters or {}))
         _start = time.monotonic()
+        if query_vector is not None:
+            if len(query_vector) != _DIM:
+                logger.warning(
+                    "Milvus 查询向量维度不匹配，回退文本编码路径",
+                    fallback=True,
+                    expected_dim=_DIM,
+                    actual_dim=len(query_vector),
+                )
+            else:
+                try:
+                    result = await self._search_by_embedding(top_k, filters, list(query_vector))
+                    logger.debug("Milvus search 完成", hits=len(result), external_vector=True,
+                                 elapsed_ms=round((time.monotonic()-_start)*1000))
+                    return result
+                except Exception as exc:
+                    logger.warning(
+                        "Milvus 外部查询向量检索失败，回退文本编码路径",
+                        fallback=True,
+                        vector_dim=len(query_vector),
+                        error=str(exc),
+                    )
         emb = await self._embed(query)
+        result = await self._search_by_embedding(top_k, filters, emb)
+        # 每次向量检索都会触发，属于循环内进度，按项目规则只能用 debug，否则单次报表运行会刷上百行
+        logger.debug("Milvus search 完成", hits=len(result),
+                    elapsed_ms=round((time.monotonic()-_start)*1000))
+        return result
+
+    # 方法作用：按已就绪的查询向量执行 Milvus ANN 检索并做 metadata 精确过滤。
+    # Args: self - 实例；top_k - 最大返回数；filters - 元数据条件；embedding - 已就绪的查询向量。
+    # Returns: 精确过滤后的向量结果。
+    async def _search_by_embedding(
+        self,
+        top_k: int,
+        filters: MetadataFilters | None,
+        embedding: list[float],
+    ) -> list[VectorSearchResult]:
         candidate_limit = _FILTERED_CANDIDATE_LIMIT if filters else min(top_k, 50)
         results = await self._run_on_collection_read(lambda col: col.search(
-            data=[emb], anns_field="embedding",
+            data=[embedding], anns_field="embedding",
             param={"metric_type": "COSINE", "params": {}},
             limit=candidate_limit, expr=self._to_expr(filters),
             output_fields=["id", "content", "metadata"], timeout=_RPC_TIMEOUT_SECONDS))
@@ -432,11 +499,7 @@ class MilvusVectorStore(VectorStore):
                 id=e.get("id") or "", content=e.get("content") or "",
                 metadata=metadata,
                 score=round(hit.score, 4)))
-        result = hits[:min(top_k, 50)]
-        # 每次向量检索都会触发，属于循环内进度，按项目规则只能用 debug，否则单次报表运行会刷上百行
-        logger.debug("Milvus search 完成", hits=len(result),
-                    elapsed_ms=round((time.monotonic()-_start)*1000))
-        return result
+        return hits[:min(top_k, 50)]
 
     # 在线程中按 ID 查询，保留缺失结果语义。
     # Args: self - 实例；entry_id - 记录 ID。

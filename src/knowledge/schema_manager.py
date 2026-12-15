@@ -15,6 +15,7 @@ Schema 缓存管理器 — 三级回退获取表结构。
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
@@ -28,6 +29,26 @@ from src.knowledge.models import (
 from src.logging_config import get_logger
 
 logger = get_logger(__name__)
+
+# 请求级 JOIN 补全路径传递（spec/62 任务 5）：_filter_relevant_tables 产出，
+# retrieve_schema_node 在同一任务内读取后写入 state.schema_join_paths。
+_REQUEST_JOIN_PATHS: ContextVar[tuple[Any, ...]] = ContextVar(
+    "schema_request_join_paths", default=()
+)
+
+
+# 方法作用：写入当前请求的 JOIN 补全路径。
+# Args: paths - SchemaJoinPath 元组（可为空）。
+# Returns: 无返回值。
+def _set_request_join_paths(paths: tuple[Any, ...]) -> None:
+    _REQUEST_JOIN_PATHS.set(tuple(paths))
+
+
+# 方法作用：读取当前请求的 JOIN 补全路径。
+# Args: 无。
+# Returns: SchemaJoinPath 列表（请求外或 baseline 模式为空）。
+def get_request_join_paths() -> list[Any]:
+    return list(_REQUEST_JOIN_PATHS.get())
 
 # 中文业务词到表名标识符片段的映射，用作语义检索之外的确定性兜底通道。
 # 向量模型是英文句子相似度模型（all-MiniLM-L6-v2），对中文 query 的排序接近噪声：
@@ -1310,12 +1331,35 @@ class SchemaManager:
         *,
         tenant_id: int | None = None,
     ):
-        """语义搜索 + FK 图扩张，从大量表中筛选与查询相关的子集。"""
+        """语义搜索 + FK 图扩张，从大量表中筛选与查询相关的子集。
+
+        hybrid 模式（spec/62）：走多通道混合筛选并输出 JOIN 路径；
+        baseline 模式或混合筛选异常时回退原有管线，行为保持兼容。
+        """
         tables = snapshot.tables if snapshot else []
         if len(tables) <= self._FILTER_THRESHOLD:
             logger.debug("表数量未超阈值，跳过筛选", table_count=len(tables),
                         threshold=self._FILTER_THRESHOLD)
+            _set_request_join_paths(())
             return snapshot
+
+        from src.knowledge.retrieval import _resolve_retrieval_mode
+
+        mode = _resolve_retrieval_mode()
+        if mode != "baseline":
+            try:
+                hybrid_snapshot, join_paths = await self._hybrid_filter_tables(
+                    snapshot, user_query, datasource_name, mode, tenant_id=tenant_id
+                )
+                _set_request_join_paths(tuple(join_paths))
+                return hybrid_snapshot
+            except Exception as exc:
+                logger.warning(
+                    "混合 Schema 筛选失败，回退 baseline 管线",
+                    error=type(exc).__name__,
+                    reason=str(exc)[:120],
+                )
+        _set_request_join_paths(())
 
         # ① 构建 FK 图（用于后续扩张）
         fk_graph = self._build_fk_graph(tables)
@@ -1420,6 +1464,229 @@ class SchemaManager:
             neighbors = fk_graph.get(t.lower(), set())
             result.update(neighbors)
         return result
+
+    # ── 结构化混合筛选（spec/62 §5，hybrid 模式） ─────────
+
+    # 方法作用：把授权快照的表与列构建为 BM25/Exact 语料文档。
+    # Args: tables - 授权快照表列表；datasource_name - 数据源；effective_tenant_id - 生效租户；
+    #       snapshot_version - 可选快照版本（有版本/时间戳来源时携带，无则空串）。
+    # Returns: IndexedDocument 列表（metadata 携带与 Dense 通道一致的过滤条件）。
+    # 说明: metadata.document_version 仅辅助 BM25 语料指纹失效；Schema 文档
+    #       的内容哈希（字段名/注释/关系文本）才是指纹主判据——表字段改名
+    #       等纯内容变化即使版本不变也会触发索引重建。
+    @staticmethod
+    def _schema_corpus_docs(
+        tables: list,
+        datasource_name: str,
+        effective_tenant_id: int,
+        snapshot_version: str = "",
+    ) -> list:
+        from src.knowledge.bm25_retriever import IndexedDocument, IndexedField
+
+        docs: list[IndexedDocument] = []
+        metadata = {
+            "category": "table",
+            "datasource": datasource_name,
+            "visibility": "tenant",
+            "tenant_id": effective_tenant_id,
+            "document_version": str(snapshot_version or ""),
+        }
+        for table in tables:
+            name = str(getattr(table, "name", "") or "").strip()
+            if not name:
+                continue
+            description = str(getattr(table, "description", "") or "")
+            columns = list(getattr(table, "columns", []) or [])
+            column_texts: list[str] = []
+            comment_texts: list[str] = []
+            exact_keys: list[str] = [f"table:{name}"]
+            for column in columns:
+                col_name = str(getattr(column, "name", "") or "").strip()
+                if not col_name:
+                    continue
+                col_comment = str(getattr(column, "comment", "") or "")
+                column_texts.append(col_name)
+                if col_comment:
+                    comment_texts.append(f"{col_name} {col_comment}")
+                exact_keys.append(f"column:{col_name}")
+                exact_keys.append(f"tablecolumn:{name}.{col_name}")
+            relations = list(getattr(table, "relations", []) or [])
+            relation_text = " ".join(
+                f"{rel.target_table}.{rel.join_key}"
+                + (f"={rel.target_column}" if getattr(rel, "target_column", "") else "")
+                for rel in relations
+            )
+            content = " ".join(
+                part for part in (description, " ".join(comment_texts), relation_text) if part
+            )
+            fields: list[IndexedField] = [
+                IndexedField(name="table_name", text=name, weight=3.0),
+                IndexedField(name="content", text=content, weight=1.2),
+            ]
+            if column_texts:
+                fields.append(
+                    IndexedField(name="column_name", text=" ".join(column_texts), weight=2.5)
+                )
+            docs.append(
+                IndexedDocument(
+                    doc_id=f"table:{datasource_name}.{name}",
+                    resource_type="table",
+                    title=name,
+                    content=content,
+                    metadata=dict(metadata),
+                    fields=fields,
+                    exact_keys=exact_keys,
+                )
+            )
+        return docs
+
+    # 方法作用：结构化混合筛选——多通道召回 + RRF + Schema Graph 多跳补全（+ 重排）。
+    # Args: self - SchemaManager 实例；snapshot - 完整快照；user_query - 用户问题；
+    #       datasource_name - 数据源；mode - 逻辑模式；tenant_id - 可选显式租户。
+    # Returns: (筛选后快照, JOIN 路径列表)。
+    # Raises: 异常向上传播，由调用方决定回退 baseline 管线。
+    async def _hybrid_filter_tables(
+        self,
+        snapshot,
+        user_query: str,
+        datasource_name: str,
+        mode: str,
+        *,
+        tenant_id: int | None = None,
+    ):
+        from src.config import get_settings
+        from src.knowledge.hybrid_retriever import HybridCorpus
+        from src.knowledge.retrieval import _build_dense_embedder, _get_hybrid_runtime
+        from src.knowledge.retrieval_contracts import RetrievalQuery
+        from src.knowledge.schema_graph import SchemaGraph
+
+        tables = list(snapshot.tables or [])
+        effective_tenant_id = (
+            self._current_tenant_id() if tenant_id is None else int(tenant_id)
+        )
+        settings = get_settings()
+        retriever, config = _get_hybrid_runtime(settings)
+        docs = self._schema_corpus_docs(
+            tables,
+            datasource_name,
+            effective_tenant_id,
+            # 快照对象未来若携带版本/生成时间则自动纳入语料指纹；当前
+            # SchemaSnapshot 无版本字段，空串由内容哈希兜底失效。
+            snapshot_version=str(getattr(snapshot, "version", "") or ""),
+        )
+        filter_group = {
+            "category": "table",
+            "datasource": datasource_name,
+            "visibility": "tenant",
+            "tenant_id": effective_tenant_id,
+        }
+
+        async def corpus_provider(_filters: dict[str, Any]) -> list[Any]:
+            return docs
+
+        async def dense_search(
+            filters: dict[str, Any], dense_top_k: int, query_vector: list[float] | None
+        ) -> list[Any]:
+            from src.memory.vector_store import get_vector_store
+
+            store = await get_vector_store()
+            try:
+                return await store.search(
+                    user_query,
+                    top_k=min(max(dense_top_k, 1), 50),
+                    filters=filters,
+                    query_vector=query_vector,
+                )
+            except TypeError:
+                return await store.search(
+                    user_query, top_k=min(max(dense_top_k, 1), 50), filters=filters
+                )
+
+        # 表候选保留原始大小写；候选 title 从条目 id 前缀后段还原。
+        prefix = self._scoped_entry_id("table", datasource_name, "", tenant_id=effective_tenant_id)
+
+        async def dense_with_titles(
+            filters: dict[str, Any], dense_top_k: int, query_vector: list[float] | None
+        ) -> list[Any]:
+            results = await dense_search(filters, dense_top_k, query_vector)
+            normalized: list[Any] = []
+            for result in results or []:
+                result_id = str(getattr(result, "id", "") or "")
+                title = result_id[len(prefix):] if prefix and result_id.startswith(prefix) else result_id
+                normalized.append(
+                    type(
+                        "DenseTableResult",
+                        (),
+                        {
+                            "id": f"table:{datasource_name}.{title}" if title else result_id,
+                            "content": str(getattr(result, "content", "") or ""),
+                            "metadata": dict(getattr(result, "metadata", {}) or {}) | {"table_name": title},
+                            "score": float(getattr(result, "score", 0.0) or 0.0),
+                        },
+                    )()
+                )
+            return normalized
+
+        corpus = HybridCorpus(
+            corpus_provider=corpus_provider,
+            dense_search=dense_with_titles,
+            schema_graph=(
+                SchemaGraph.build({table.name: table for table in tables})
+                if mode in ("hybrid_rrf_graph", "hybrid_rrf_graph_rerank", "full")
+                else None
+            ),
+            # 词面同义词通道（既有确定性兜底）作为图谱种子，弥补 BM25/语义通道的中文同义词缺口。
+            extra_seed_tables=sorted(self._lexical_hit_tables(user_query, tables)),
+        )
+        # Dense 通道的请求级向量编码直接挂到真实向量存储。
+        from src.memory.vector_store import get_vector_store as _get_store
+
+        try:
+            real_store = await _get_store()
+            corpus.dense_embedder = _build_dense_embedder(real_store)
+        except Exception as exc:
+            logger.debug("Schema 混合筛选无法获取向量存储，Dense 通道走文本编码", error=type(exc).__name__)
+
+        retrieval_query = RetrievalQuery(
+            query=user_query,
+            datasource=datasource_name,
+            top_k=max(len(tables) // 2, 30),
+            mode=mode,  # type: ignore[arg-type]
+            filter_groups=[filter_group],
+            tenant_id=effective_tenant_id,
+        )
+        result = await retriever.retrieve(retrieval_query, corpus)
+
+        selected: set[str] = set()
+        join_paths: list[Any] = []
+        for candidate in result.candidates:
+            if candidate.resource_type != "table":
+                continue
+            title = str(candidate.title or "").strip()
+            if title:
+                selected.add(title.lower())
+            for path in candidate.join_paths:
+                if path not in join_paths:
+                    join_paths.append(path)
+                for table in path.tables:
+                    selected.add(str(table).lower())
+        if not selected:
+            # 全通道空命中（空库/极端查询）：与 baseline 语义搜索无结果的兜底一致，回退全量。
+            logger.warning("混合 Schema 筛选空命中，回退全量快照", table_count=len(tables))
+            return snapshot, []
+
+        filtered_tables = [t for t in tables if str(t.name).lower() in selected]
+        from src.datasource.schema_snapshot import SchemaSnapshot
+
+        logger.debug(
+            "混合 Schema 筛选完成",
+            total=len(tables),
+            selected=len(filtered_tables),
+            join_paths=len(join_paths),
+            graph_expanded=len(result.trace.graph_expanded_tables),
+            channels=result.trace.channel_counts,
+        )
+        return SchemaSnapshot(tables=filtered_tables), join_paths
 
     # 方法作用：在当前数据源和租户知识分区中检索相关表名。
     # Args: self - SchemaManager 实例；user_query - 用户查询；datasource_name - 数据源名称；tables - 候选表；tenant_id - 可选显式租户 ID。

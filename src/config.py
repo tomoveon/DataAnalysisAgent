@@ -420,6 +420,26 @@ class Settings(BaseSettings):
     # 动态推导的全局保底字符数：防超小窗口把预算算成负数或装不下固定提示词。
     prompt_budget_min_chars: int = Field(default=8_000, ge=1_000, le=100_000)
 
+    # ---- 结构化混合检索 Hybrid RAG（spec/62）----
+    # 逻辑模式：baseline 保持原有检索实现不变；其余按流水线逐级增强，可独立回退。
+    retrieval_mode: Literal["baseline", "hybrid_rrf", "hybrid_rrf_graph", "hybrid_rrf_graph_rerank", "full"] = "baseline"
+    retrieval_dense_top_k: int = Field(default=20, ge=1, le=200)
+    retrieval_bm25_top_k: int = Field(default=20, ge=1, le=200)
+    retrieval_bm25_k1: float = Field(default=1.5, ge=0.0, le=3.0)
+    retrieval_bm25_b: float = Field(default=0.75, ge=0.0, le=1.0)
+    retrieval_bm25_max_docs: int = Field(default=20_000, ge=100, le=1_000_000)
+    retrieval_exact_top_k: int = Field(default=15, ge=1, le=100)
+    retrieval_rrf_k: int = Field(default=60, ge=1, le=1_000)
+    retrieval_graph_max_hops: int = Field(default=3, ge=1, le=5)
+    retrieval_graph_max_expanded_tables: int = Field(default=8, ge=1, le=30)
+    retrieval_reranker_type: Literal["lightweight", "cross_encoder"] = "lightweight"
+    # Cross-Encoder 本地模型目录；空值或模型缺失时自动降级 LightweightReranker。
+    retrieval_reranker_model_path: str = ""
+    retrieval_reranker_top_n: int = Field(default=20, ge=1, le=100)
+    retrieval_few_shot_max: int = Field(default=3, ge=0, le=5)
+    retrieval_few_shot_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
+    retrieval_embedding_reuse_enabled: bool = True
+
     # ---- SQL 画像与结构化探查（spec/55）----
     # 总开关：关闭时必须带来零新增模型调用、数据库查询与工具定义。
     sql_profiling_enabled: bool = True

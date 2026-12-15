@@ -27,6 +27,8 @@ from src.memory.vector_store import (
 
 logger = get_logger(__name__)
 _TABLE = "vector_entries"
+# embedding 列固定为 vector(384)，与 all-MiniLM-L6-v2 输出维度一致。
+_PG_EMBEDDING_DIM = 384
 
 
 class PgVectorStore(VectorStore):
@@ -132,22 +134,91 @@ class PgVectorStore(VectorStore):
         logger.info("PgVectorStore 文本编码完成", dimensions=len(result))
         return result
 
+    # 方法作用：用当前配置的嵌入模型编码查询文本，供请求级向量复用。
+    # Args: self - 当前 PgVectorStore；text - 查询文本。
+    # Returns: 384 维向量；编码失败时返回 None（调用方回退文本检索），不抛异常。
+    async def embed_query(self, text: str) -> list[float] | None:
+        try:
+            return await self._embed(text)
+        except Exception as exc:
+            logger.warning(
+                "pgvector 查询文本编码失败，调用方回退文本检索",
+                fallback=True,
+                text_length=len(text),
+                error=str(exc),
+            )
+            return None
+
+    # 方法作用：返回 pgvector 后端嵌入模型配置的稳定指纹（后端类型 + 模型路径 + 维度）。
+    # Args: self - 当前 PgVectorStore。
+    # Returns: 稳定指纹字符串，作为请求级向量缓存的键前缀。
+    def embedding_fingerprint(self) -> str:
+        model_path = "all-MiniLM-L6-v2"
+        try:
+            model_path = get_settings().embedding_model_path or "all-MiniLM-L6-v2"
+        except Exception:
+            logger.debug("pgvector 指纹读取嵌入模型路径失败，使用默认值")
+        return f"pgvector:{model_path}:{_PG_EMBEDDING_DIM}"
+
     # ── 检索 ──
 
     async def search(self, query: str, top_k: int = 5,
-                     filters: MetadataFilters | None = None) -> list[VectorSearchResult]:
+                     filters: MetadataFilters | None = None, *,
+                     query_vector: list[float] | None = None) -> list[VectorSearchResult]:
         """语义向量搜索，cosine distance 转 score。
 
         Args:
             query: 查询文本
             top_k: 返回上限
             filters: metadata 过滤
+            query_vector: 可选的外部查询向量；非 None 时跳过文本编码直接用该向量，
+                维度与 vector(384) 不符或检索执行失败时记录 warning 并回退文本
+                编码路径（fallback=true），保证请求成功
 
         Returns: VectorSearchResult 列表
         """
         _start = time.monotonic()
         top_k = min(top_k, 50)
+        if query_vector is not None:
+            if len(query_vector) != _PG_EMBEDDING_DIM:
+                logger.warning(
+                    "pgvector 查询向量维度不匹配，回退文本编码路径",
+                    fallback=True,
+                    expected_dim=_PG_EMBEDDING_DIM,
+                    actual_dim=len(query_vector),
+                )
+            else:
+                try:
+                    results = await self._search_by_embedding(top_k, filters, list(query_vector))
+                    logger.debug(
+                        "PgVectorStore search",
+                        hits=len(results),
+                        external_vector=True,
+                        elapsed_ms=round((time.monotonic() - _start) * 1000),
+                    )
+                    return results
+                except Exception as exc:
+                    logger.warning(
+                        "pgvector 外部查询向量检索失败，回退文本编码路径",
+                        fallback=True,
+                        vector_dim=len(query_vector),
+                        error=str(exc),
+                    )
         emb = await self._embed(query)
+        results = await self._search_by_embedding(top_k, filters, emb)
+        logger.debug("PgVectorStore search", hits=len(results),
+                     elapsed_ms=round((time.monotonic() - _start) * 1000))
+        return results
+
+    # 方法作用：按已就绪的查询向量执行 pgvector 相似度检索（可带 metadata 过滤）。
+    # Args: self - 当前 PgVectorStore；top_k - 返回上限；filters - metadata 过滤；embedding - 已就绪的查询向量。
+    # Returns: VectorSearchResult 列表，已按 score 降序。
+    async def _search_by_embedding(
+        self,
+        top_k: int,
+        filters: MetadataFilters | None,
+        embedding: list[float],
+    ) -> list[VectorSearchResult]:
         pool = await self._get_pool()
         async with pool.acquire() as conn:
             if filters:
@@ -157,16 +228,13 @@ class PgVectorStore(VectorStore):
                     f"SELECT id, content, metadata, 1-(embedding <=> $1) AS score "
                     f"FROM {_TABLE} WHERE {clause} "
                     f"ORDER BY embedding <=> $1 LIMIT ${limit_parameter}",
-                    emb, *filter_values, top_k)
+                    embedding, *filter_values, top_k)
             else:
                 rows = await conn.fetch(
                     f"SELECT id, content, metadata, 1-(embedding <=> $1) AS score "
                     f"FROM {_TABLE} ORDER BY embedding <=> $1 LIMIT $2",
-                    emb, top_k)
-            results = [_row_to_result(r) for r in rows]
-            logger.debug("PgVectorStore search", hits=len(results),
-                         elapsed_ms=round((time.monotonic() - _start) * 1000))
-            return results
+                    embedding, top_k)
+            return [_row_to_result(r) for r in rows]
 
     async def get_by_id(self, entry_id: str) -> VectorEntry | None:
         """按 ID 获取。"""

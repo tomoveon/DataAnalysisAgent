@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -22,6 +24,7 @@ _CHAT_ATTACHMENT_EXTENSIONS = frozenset({
 
 if TYPE_CHECKING:
     from src.llm.tenant_config import TenantLLMSelection
+    from src.memory.embedding_cache import RequestEmbeddingStats
 
 
 # 方法作用：规范化聊天请求中用户显式选择的数据源顺序并去重。
@@ -242,6 +245,70 @@ async def _resolve_chat_llm_selection(req: ChatRequest) -> TenantLLMSelection:
 # ---- Chat (11.1.1-2) ----
 
 
+# 方法作用：读取请求级 Embedding 复用开关（热生效）。
+# Args: 无。
+# Returns: 开关开启或配置读取失败时返回 True；显式关闭时返回 False。
+def _embedding_reuse_enabled() -> bool:
+    try:
+        from src.config import get_settings
+
+        return bool(getattr(get_settings(), "retrieval_embedding_reuse_enabled", True))
+    except Exception as exc:
+        # 降级路径必须留痕：配置读取失败时按默认开启处理（与默认值一致）。
+        logger.debug("Embedding 复用开关读取失败，按默认开启", error=type(exc).__name__)
+        return True
+
+
+# 方法作用：为非流式请求建立 Embedding 缓存作用域并在请求结束时记录复用统计。
+# Args: 无。
+# Returns: 异步上下文管理器，产出本请求统计对象；开关关闭时产出 None 且不建作用域，
+#          行为与未接入缓存前完全一致（各检索路径透传编码）。
+@asynccontextmanager
+async def _request_embedding_stats_scope() -> AsyncIterator[RequestEmbeddingStats | None]:
+    from src.memory.embedding_cache import request_embedding_scope
+
+    if not _embedding_reuse_enabled():
+        logger.debug("请求级 Embedding 复用已关闭，跳过作用域")
+        yield None
+        return
+    async with request_embedding_scope() as stats:
+        yield stats
+    # 只记计数与耗时，禁止记录查询正文。
+    logger.info(
+        "请求级 Embedding 复用统计",
+        encode_calls=stats.encode_calls,
+        reuse_hits=stats.reuse_hits,
+        encode_time_ms=round(stats.encode_time_ms, 3),
+        fallback_count=stats.fallback_count,
+    )
+
+
+# 方法作用：把 SSE 生成器包进请求级 Embedding 缓存作用域，作用域覆盖整个生成器消费期。
+# Args: iterator - stream_analysis 产出的 SSE 字符串生成器。
+# Returns: 包裹后的 SSE 字符串生成器；开关关闭时原样透传分片。
+# 说明：StreamingResponse 在路由函数返回后才消费生成器，作用域必须在生成器体内
+#       建立，否则路由返回时 with 块已退出，图执行阶段拿不到缓存作用域；客户端
+#       断开或消费取消时，生成器关闭会触发作用域清理，不会泄漏到下一个请求。
+async def _scoped_sse_stream(iterator: AsyncIterator[str]) -> AsyncIterator[str]:
+    from src.memory.embedding_cache import request_embedding_scope
+
+    if not _embedding_reuse_enabled():
+        async for chunk in iterator:
+            yield chunk
+        return
+    async with request_embedding_scope() as stats:
+        async for chunk in iterator:
+            yield chunk
+    # 只记计数与耗时，禁止记录查询正文。
+    logger.info(
+        "流式请求级 Embedding 复用统计",
+        encode_calls=stats.encode_calls,
+        reuse_hits=stats.reuse_hits,
+        encode_time_ms=round(stats.encode_time_ms, 3),
+        fallback_count=stats.fallback_count,
+    )
+
+
 # 方法作用：读取并校验聊天附件的格式、单文件大小和请求累计大小。
 # Args: files - 当前请求上传的附件；max_bytes - 单文件上限；max_total_bytes - 累计大小上限。
 # Returns: 已通过校验的文件名、内容和字节数列表。
@@ -409,18 +476,20 @@ async def chat(req: ChatRequest):
             selected_count=len(selected_datasources),
         )
         return StreamingResponse(
-            stream_analysis(
-                req.query, req.datasource, req.session_id or "", req.datasources,
-                tenant_id=get_current_tenant_id(),
-                user_id=get_current_user_id(),
-                user_role=get_current_role(),
-                datasource_access=datasource_access,
-                enabled_skill_ids=enabled_skill_ids,
-                request_rate_limit_checked=True,
-                llm_selection=llm_selection,
-                file_ids=req.file_ids,
-                action_request=req.action_request.model_dump() if req.action_request else None,
-                display_language=req.display_language,
+            _scoped_sse_stream(
+                stream_analysis(
+                    req.query, req.datasource, req.session_id or "", req.datasources,
+                    tenant_id=get_current_tenant_id(),
+                    user_id=get_current_user_id(),
+                    user_role=get_current_role(),
+                    datasource_access=datasource_access,
+                    enabled_skill_ids=enabled_skill_ids,
+                    request_rate_limit_checked=True,
+                    llm_selection=llm_selection,
+                    file_ids=req.file_ids,
+                    action_request=req.action_request.model_dump() if req.action_request else None,
+                    display_language=req.display_language,
+                ),
             ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -475,23 +544,26 @@ async def chat(req: ChatRequest):
             frozenset(datasource_access) if selected_datasources else None
         ),
     ):
-        result = await routes_package._app().ainvoke({
-            "user_query": req.query,
-            "display_language": req.display_language,
-            "datasource": req.datasource,
-            "session_id": sid,
-            "selected_datasources": selected_datasources,
-            "datasource_access": datasource_access,
-            "allowed_columns": list(primary_access.get("allowed_columns", []) or []),
-            "row_filter_sql": str(primary_access.get("row_filter_sql", "") or ""),
-            "tenant_id": get_current_tenant_id(),
-            "user_id": get_current_user_id(),
-            "user_role": get_current_role(),
-            "request_rate_limit_checked": True,
-            "enabled_skill_ids": enabled_skill_ids,
-            "file_ids": list(req.file_ids),
-            "action_request": req.action_request.model_dump() if req.action_request else {},
-        }, cfg)
+        # 请求级 Embedding 缓存作用域：覆盖整个图执行期（含 4 路并行知识检索、
+        # 长期记忆检索与 Schema 混合过滤），同请求相同文本只编码一次。
+        async with _request_embedding_stats_scope():
+            result = await routes_package._app().ainvoke({
+                "user_query": req.query,
+                "display_language": req.display_language,
+                "datasource": req.datasource,
+                "session_id": sid,
+                "selected_datasources": selected_datasources,
+                "datasource_access": datasource_access,
+                "allowed_columns": list(primary_access.get("allowed_columns", []) or []),
+                "row_filter_sql": str(primary_access.get("row_filter_sql", "") or ""),
+                "tenant_id": get_current_tenant_id(),
+                "user_id": get_current_user_id(),
+                "user_role": get_current_role(),
+                "request_rate_limit_checked": True,
+                "enabled_skill_ids": enabled_skill_ids,
+                "file_ids": list(req.file_ids),
+                "action_request": req.action_request.model_dump() if req.action_request else {},
+            }, cfg)
     from src.graph.outcome import sanitize_public_output
 
     f = sanitize_public_output(result.get("final_response", {}))
@@ -537,21 +609,23 @@ async def chat_stream(req: ChatRequest):
     llm_selection = await _resolve_chat_llm_selection(req)
     logger.info("兼容流式 Chat 响应已创建", datasource=req.datasource)
     return StreamingResponse(
-        stream_analysis(
-            req.query,
-            req.datasource,
-            req.session_id or "",
-            req.datasources,
-            tenant_id=get_current_tenant_id(),
-            user_id=get_current_user_id(),
-            user_role=get_current_role(),
-            datasource_access=datasource_access,
-            enabled_skill_ids=enabled_skill_ids,
-            request_rate_limit_checked=True,
-            llm_selection=llm_selection,
-            file_ids=req.file_ids,
-            action_request=req.action_request.model_dump() if req.action_request else None,
-            display_language=req.display_language,
+        _scoped_sse_stream(
+            stream_analysis(
+                req.query,
+                req.datasource,
+                req.session_id or "",
+                req.datasources,
+                tenant_id=get_current_tenant_id(),
+                user_id=get_current_user_id(),
+                user_role=get_current_role(),
+                datasource_access=datasource_access,
+                enabled_skill_ids=enabled_skill_ids,
+                request_rate_limit_checked=True,
+                llm_selection=llm_selection,
+                file_ids=req.file_ids,
+                action_request=req.action_request.model_dump() if req.action_request else None,
+                display_language=req.display_language,
+            ),
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

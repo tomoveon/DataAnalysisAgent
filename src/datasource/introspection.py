@@ -550,6 +550,12 @@ async def introspect_foreign_keys(
             target_table=row.get("target_table", "") or row.get("table", ""),
             join_key=row.get("column_name", "") or row.get("from", ""),
             relation_type="many_to_one",
+            # 各方言 FK 查询已 SELECT 被引用列：MySQL/PG/Oracle/MSSQL 别名 target_column，
+            # SQLite PRAGMA foreign_key_list 原生列名 to。缺失（如 SQLite 隐式主键引用）
+            # 时回退空串，由上游按「只有 join_key 单列」的旧语义处理。
+            target_column=str(row.get("target_column", "") or row.get("to", "") or ""),
+            source="foreign_key",
+            confidence=1.0,
         )
         for row in result
     ]

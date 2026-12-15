@@ -481,10 +481,17 @@ async def build_response_node(state: AnalysisState) -> dict:
                 role=contexts.request.user_role or "analyst",
             )
             memory_store = await get_long_term_memory_store()
+            # 语义正确性区分（spec/62 任务 7）：通过 Schema/EXPLAIN 校验的模板标记 verified
+            # （confidence 0.9），仅执行成功的模板 confidence 0.5，动态 Few-shot 默认只取 verified。
+            semantic_verified = bool(
+                getattr(contexts.execution, "sql_valid", False)
+                or getattr(contexts.execution, "sql_explain_checked", False)
+            )
             await memory_store.save_sql_template(
                 query,
                 gen_sql,
                 contexts.execution.dialect or "unknown",
+                verified=semantic_verified,
                 identity=identity,
                 visibility="private",
             )
@@ -493,6 +500,7 @@ async def build_response_node(state: AnalysisState) -> dict:
                 tenant_id=tenant_id,
                 user_id=user_id,
                 dialect=contexts.execution.dialect or "unknown",
+                semantic_verified=semantic_verified,
             )
             try:
                 from src.memory.knowledge_evolution import get_knowledge_evolution_service

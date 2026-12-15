@@ -395,6 +395,39 @@ prompt_budget_min_chars: 8000
 # 用途：单次分析投喂 LLM 的样本字符上限，超限按比例均匀抽取 | 默认值：50000 | 生效范围：热生效
 analysis_data_max_chars: 50000
 
+# 用途：混合检索逻辑模式（baseline/hybrid_rrf/hybrid_rrf_graph/hybrid_rrf_graph_rerank/full，baseline 保持原有实现） | 默认值：baseline | 生效范围：热生效
+retrieval_mode: baseline
+# 用途：Dense 向量通道召回数量 | 默认值：20 | 生效范围：热生效
+retrieval_dense_top_k: 20
+# 用途：BM25 通道召回数量 | 默认值：20 | 生效范围：热生效
+retrieval_bm25_top_k: 20
+# 用途：BM25 词频饱和参数 k1 | 默认值：1.5 | 生效范围：热生效
+retrieval_bm25_k1: 1.5
+# 用途：BM25 文档长度归一参数 b | 默认值：0.75 | 生效范围：热生效
+retrieval_bm25_b: 0.75
+# 用途：BM25 索引文档数上界（有界内存） | 默认值：20000 | 生效范围：热生效
+retrieval_bm25_max_docs: 20000
+# 用途：Exact Match 通道召回数量 | 默认值：15 | 生效范围：热生效
+retrieval_exact_top_k: 15
+# 用途：RRF 融合常数 k | 默认值：60 | 生效范围：热生效
+retrieval_rrf_k: 60
+# 用途：Schema 关联图最大跳数 | 默认值：3 | 生效范围：热生效
+retrieval_graph_max_hops: 3
+# 用途：图谱补全引入新表总数上限 | 默认值：8 | 生效范围：热生效
+retrieval_graph_max_expanded_tables: 8
+# 用途：重排器类型（lightweight/cross_encoder，cross_encoder 不可用自动降级） | 默认值：lightweight | 生效范围：热生效
+retrieval_reranker_type: lightweight
+# 用途：Cross-Encoder 本地模型目录，空值或缺失时降级 LightweightReranker | 默认值：空 | 生效范围：热生效
+retrieval_reranker_model_path: ""
+# 用途：重排候选数量上限（仅对融合后 Top-N 重排） | 默认值：20 | 生效范围：热生效
+retrieval_reranker_top_n: 20
+# 用途：动态 Few-shot 历史示例最大条数（0-5，不强制填满） | 默认值：3 | 生效范围：热生效
+retrieval_few_shot_max: 3
+# 用途：动态 Few-shot 最低置信度阈值 | 默认值：0.6 | 生效范围：热生效
+retrieval_few_shot_min_confidence: 0.6
+# 用途：请求级查询向量复用开关（同请求同文本只编码一次） | 默认值：true | 生效范围：热生效
+retrieval_embedding_reuse_enabled: true
+
 # ---- SQL 画像与结构化探查（spec/55）----
 # 用途：画像预取总开关，关闭时零新增模型调用/数据库查询/工具定义 | 默认值：true | 生效范围：热生效
 sql_profiling_enabled: true

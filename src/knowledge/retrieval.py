@@ -233,6 +233,21 @@ async def search_knowledge(
     if not query.strip():
         logger.info("安全知识检索跳过", reason="查询为空")
         return []
+    # 结构化混合检索模式（spec/62）：非 baseline 走多通道编排器，baseline 保持原有实现不变。
+    retrieval_mode = _resolve_retrieval_mode()
+    if retrieval_mode != "baseline":
+        return await _hybrid_search_knowledge(
+            store,
+            query,
+            datasource=datasource,
+            category=category,
+            asset_id=asset_id,
+            top_k=top_k,
+            source=source,
+            unbound_only=unbound_only,
+            fail_on_backend_error=fail_on_backend_error,
+            mode=retrieval_mode,
+        )
     filter_groups = build_accessible_knowledge_filters(
         datasource=datasource,
         category=category,
@@ -241,13 +256,25 @@ async def search_knowledge(
         unbound_only=unbound_only,
     )
     bounded_top_k = min(max(top_k, 1), 50)
+    # 请求级查询向量复用（spec/62）：三范围循环共用一次编码；检索算法与结果不变，
+    # 后端不支持 query_vector 时回退文本编码（与 hybrid 路径同款兼容回退）。
+    query_vector: list[float] | None = None
+    dense_embedder = _build_dense_embedder(store)
+    if dense_embedder is not None:
+        query_vector = await dense_embedder(query)
     unique: dict[str, Evidence] = {}
     scope_priority = {"system": 1, "private": 2, "tenant": 3}
     backend_failures = 0
     backend_successes = 0
     for filters in filter_groups:
         try:
-            results = await store.search(query, top_k=bounded_top_k, filters=filters)
+            if query_vector is None:
+                # 无嵌入能力时调用形态与升级前完全一致（不多传 kwarg）。
+                results = await store.search(query, top_k=bounded_top_k, filters=filters)
+            else:
+                results = await store.search(
+                    query, top_k=bounded_top_k, filters=filters, query_vector=query_vector
+                )
         except Exception as exc:
             from src.failure_policy import FailureDomain, fallback_allowed
 
@@ -451,3 +478,231 @@ def _tokenize(text: str) -> list[str]:
     tokens = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", str(text).lower())
     logger.debug("知识查询分词完成", token_count=len(tokens))
     return tokens
+
+
+# ──────────────────── 结构化混合检索接入（spec/62 §4） ────────────────────
+
+# 持久化的混合检索运行时（BM25 索引缓存跨请求复用），配置变更时重建。
+_HYBRID_RUNTIME: dict[str, Any] = {"signature": None, "retriever": None}
+
+
+# 方法作用：读取当前混合检索逻辑模式（默认 baseline 保持兼容）。
+# Args: 无。
+# Returns: RetrievalMode 字符串；配置异常时回退 baseline。
+def _resolve_retrieval_mode() -> str:
+    try:
+        from src.config import get_settings
+
+        mode = str(getattr(get_settings(), "retrieval_mode", "baseline") or "baseline")
+    except Exception as exc:
+        logger.warning("读取检索模式配置失败，回退 baseline", error=type(exc).__name__)
+        return "baseline"
+    if mode not in ("baseline", "hybrid_rrf", "hybrid_rrf_graph", "hybrid_rrf_graph_rerank", "full"):
+        logger.warning("非法检索模式配置，回退 baseline", mode=str(mode))
+        return "baseline"
+    return mode
+
+
+# 方法作用：按当前配置构建或复用持久化 HybridRetriever（配置签名变化时重建，BM25 索引缓存随之失效）。
+# Args: settings - 当前应用配置。
+# Returns: (HybridRetriever, RetrievalConfig)。
+def _get_hybrid_runtime(settings: Any) -> tuple[Any, Any]:
+    from src.knowledge.hybrid_retriever import HybridRetriever
+    from src.knowledge.retrieval_contracts import (
+        Bm25Config,
+        ContextBudgetConfig,
+        ExactMatchConfig,
+        FewShotConfig,
+        GraphConfig,
+        RetrievalConfig,
+        RerankerConfig,
+        RrfFusionConfig,
+    )
+
+    config = RetrievalConfig(
+        mode=str(getattr(settings, "retrieval_mode", "baseline")),
+        dense_top_k=int(getattr(settings, "retrieval_dense_top_k", 20)),
+        rrf=RrfFusionConfig(k=int(getattr(settings, "retrieval_rrf_k", 60))),
+        bm25=Bm25Config(
+            k1=float(getattr(settings, "retrieval_bm25_k1", 1.5)),
+            b=float(getattr(settings, "retrieval_bm25_b", 0.75)),
+            top_k=int(getattr(settings, "retrieval_bm25_top_k", 20)),
+            max_docs=int(getattr(settings, "retrieval_bm25_max_docs", 20000)),
+        ),
+        exact=ExactMatchConfig(top_k=int(getattr(settings, "retrieval_exact_top_k", 15))),
+        graph=GraphConfig(
+            max_hops=int(getattr(settings, "retrieval_graph_max_hops", 3)),
+            max_expanded_tables=int(getattr(settings, "retrieval_graph_max_expanded_tables", 8)),
+        ),
+        reranker=RerankerConfig(
+            type=str(getattr(settings, "retrieval_reranker_type", "lightweight")),
+            model_path=str(getattr(settings, "retrieval_reranker_model_path", "") or ""),
+            top_n=int(getattr(settings, "retrieval_reranker_top_n", 20)),
+        ),
+        few_shot=FewShotConfig(
+            max_examples=int(getattr(settings, "retrieval_few_shot_max", 3)),
+            min_confidence=float(getattr(settings, "retrieval_few_shot_min_confidence", 0.6)),
+        ),
+        context_budget=ContextBudgetConfig(),
+    )
+    signature = config.model_dump_json()
+    if _HYBRID_RUNTIME["signature"] != signature or _HYBRID_RUNTIME["retriever"] is None:
+        _HYBRID_RUNTIME["signature"] = signature
+        _HYBRID_RUNTIME["retriever"] = HybridRetriever(config)
+        logger.info("混合检索运行时已重建", mode=config.mode)
+    return _HYBRID_RUNTIME["retriever"], config
+
+
+# 方法作用：构造请求级查询向量编码器（embedding_cache 缺失或禁用时返回 None）。
+# Args: store - VectorStore 实例。
+# Returns: 异步编码函数或 None。
+def _build_dense_embedder(store: Any) -> Any:
+    try:
+        from src.config import get_settings
+
+        enabled = bool(getattr(get_settings(), "retrieval_embedding_reuse_enabled", True))
+    except Exception as exc:
+        # 降级路径必须留痕：配置读取失败时按默认开启处理（与默认值一致）。
+        logger.debug("Embedding 复用开关读取失败，按默认开启", error=type(exc).__name__)
+        enabled = True
+    if not enabled:
+        return None
+
+    async def embed(text: str) -> list[float] | None:
+        try:
+            from src.memory.embedding_cache import embed_query_cached
+
+            return await embed_query_cached(store, text)
+        except ImportError:
+            return None
+        except Exception as exc:
+            logger.warning("请求级向量编码失败，回退后端文本编码", error=type(exc).__name__)
+            return None
+
+    return embed
+
+
+# 方法作用：结构化混合检索入口——多通道召回 + RRF 融合 +（图/重排），输出 Evidence 兼容结果。
+# Args: store - VectorStore；query - 用户查询；其余与 search_knowledge 同义；mode - 逻辑模式。
+# Returns: Evidence 列表。
+# Raises: KnowledgeBackendUnavailable - 全通道故障且策略不允许降级或开启严格模式。
+async def _hybrid_search_knowledge(
+    store: Any,
+    query: str,
+    *,
+    datasource: str = "",
+    category: str = "",
+    asset_id: str = "",
+    top_k: int = 5,
+    source: str = "",
+    unbound_only: bool = False,
+    fail_on_backend_error: bool = False,
+    mode: str = "hybrid_rrf",
+) -> list[Evidence]:
+    from src.config import get_settings
+    from src.knowledge.hybrid_retriever import (
+        HybridCorpus,
+        HybridRetrievalUnavailable,
+        knowledge_corpus_provider,
+    )
+    from src.knowledge.retrieval_contracts import RetrievalQuery
+
+    settings = get_settings()
+    retriever, config = _get_hybrid_runtime(settings)
+    filter_groups = build_accessible_knowledge_filters(
+        datasource=datasource,
+        category=category,
+        asset_id=asset_id,
+        source=source,
+        unbound_only=unbound_only,
+    )
+    retrieval_query = RetrievalQuery(
+        query=query,
+        datasource=datasource,
+        category=category,
+        asset_id=asset_id,
+        source=source,
+        top_k=min(max(top_k, 1), 50),
+        mode=mode,  # type: ignore[arg-type]
+        filter_groups=filter_groups,
+    )
+
+    async def dense_search(
+        filters: dict[str, Any], dense_top_k: int, query_vector: list[float] | None
+    ) -> list[Any]:
+        try:
+            return await store.search(
+                query, top_k=min(max(dense_top_k, 1), 50), filters=filters, query_vector=query_vector
+            )
+        except TypeError:
+            # 旧版后端不支持 query_vector：回退文本编码路径。
+            return await store.search(query, top_k=min(max(dense_top_k, 1), 50), filters=filters)
+
+    corpus = HybridCorpus(
+        corpus_provider=knowledge_corpus_provider(
+            store, max_docs=int(getattr(config.bm25, "max_docs", 20000))
+        ),
+        dense_search=dense_search,
+        dense_embedder=_build_dense_embedder(store),
+    )
+    try:
+        result = await retriever.retrieve(retrieval_query, corpus)
+    except HybridRetrievalUnavailable as exc:
+        from src.failure_policy import FailureDomain, fallback_allowed
+
+        logger.error(
+            "混合检索全通道故障",
+            error_segments=len([part for part in str(exc).split(",") if part.strip()]),
+            exc_info=True,
+        )
+        if fail_on_backend_error or not fallback_allowed(FailureDomain.KNOWLEDGE):
+            raise KnowledgeBackendUnavailable("混合检索后端不可用") from exc
+        return []
+    evidence_list = [_candidate_to_evidence(candidate) for candidate in result.candidates]
+    logger.debug(
+        "混合知识检索完成",
+        mode=mode,
+        hits=len(evidence_list),
+        channel_counts=result.trace.channel_counts,
+        graph_expanded=len(result.trace.graph_expanded_tables),
+        rerank_method=result.trace.rerank_method,
+    )
+    return evidence_list
+
+
+# 方法作用：把统一候选转换为 Evidence（保留 scores 键兼容下游 rerank/fused 排序消费方）。
+# Args: candidate - 混合检索候选。
+# Returns: Evidence 对象。
+def _candidate_to_evidence(candidate: Any) -> Evidence:
+    metadata = dict(candidate.metadata or {})
+    metadata.setdefault("visibility", str(candidate.visibility or ""))
+    metadata["channel_ranks"] = dict(candidate.channel_ranks)
+    metadata["channel_scores"] = dict(candidate.channel_scores)
+    metadata["match_reasons"] = list(candidate.match_reasons)
+    if candidate.join_paths:
+        metadata["join_paths"] = [path.model_dump() for path in candidate.join_paths]
+    final_score = float(
+        candidate.final_score or candidate.rerank_score or candidate.rrf_score or 0.0
+    )
+    content = str(candidate.content or "").strip() or str(candidate.title or "").strip() or str(
+        candidate.resource_id
+    )
+    locator = dict(candidate.locator or {})
+    if not locator:
+        locator = {"source": "hybrid_retrieval", "resource_type": str(candidate.resource_type)}
+    evidence = Evidence(
+        content=content,
+        source_id=str(candidate.resource_id),
+        version=str(candidate.version or "v1"),
+        locator=locator,
+        scores={
+            "relevance": final_score,
+            "rerank": final_score,
+            "fused": final_score,
+            "vector": float(candidate.channel_scores.get("dense", 0.0) or 0.0),
+            "lexical": float(candidate.channel_scores.get("bm25", 0.0) or 0.0),
+            "exact": float(candidate.channel_scores.get("exact", 0.0) or 0.0),
+        },
+        metadata=metadata,
+    )
+    return evidence

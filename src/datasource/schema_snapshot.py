@@ -24,11 +24,24 @@ class ColumnInfo:
 
 @dataclass
 class TableRelation:
-    """表关系。"""
+    """表关系。
+
+    语义：本表（持有该关系的 TableSchema）通过 join_key 引用 target_table。
+
+    Hybrid RAG 扩展字段（spec/62 §5，全部带默认值，旧数据构造点零破坏）：
+    - target_column: 被引用表一侧的列名。为空串表示旧数据只有 join_key 单列，
+      回退语义：只能假设目标列与 join_key 同名或为目标表主键，不得当准确值使用；
+    - source: 边证据来源，foreign_key（真实外键）> business_relation（业务关系）
+      > name_inference（同名推断，confidence 必须 <= 0.4）；
+    - confidence: 边置信度 0.0~1.0，参与 JOIN 路径得分计算。
+    """
 
     target_table: str
     join_key: str
     relation_type: str  # "many_to_one" | "one_to_one" | "one_to_many"
+    target_column: str = ""
+    source: str = "foreign_key"
+    confidence: float = 1.0
 
 
 @dataclass
