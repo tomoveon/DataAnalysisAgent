@@ -30,10 +30,10 @@ LLM 驱动的数据分析智能体。用自然语言提问，自动完成：轮�
 │   │   └── seed_verifier.py 只读核验 625 张表的计数、指标、关联键和中文样本
 │   ├── testdata/            五源各 125 表中文造数、五方言 DDL、强弱关联与分级知识资料
 │   │   └── expanded_catalog.py 50 个业务主题的 500 张新增专属表，旧表使用独立计数池保持兼容
-│   ├── knowledge/        ⑥ 知识库 — 三范围治理 + 标签 + 连接级缓存 + 文档摄取
+│   ├── knowledge/        ⑥ 知识库 — 三范围治理 + 标签 + 连接级缓存 + 文档摄取 + 结构化混合检索（spec/62）
 │   │   └── schema_sync.py   跨 Worker 同步任务、取消清理和规范结构快照
 │   ├── runtime/            平台热配置 — 启动默认值、数据库覆盖、版本审计与跨 Worker 刷新
-│   ├── memory/           ⑦ 记忆系统 — 会话持久化 + 上下文裁剪 + 历史 + 成功 SQL 自进化
+│   ├── memory/           ⑦ 记忆系统 — 会话持久化 + 上下文裁剪 + 历史 + 成功 SQL 自进化 + 请求级向量复用
 │   ├── automation/       ⑧ 主动洞察与定时报告 — PG 调度 + 重授权执行 + 通知分发
 │   ├── tools/            ⑨ 分析工具 — 统计、预测与跨资产分析
 │   │   └── data_probe.py     仅 SQL 生成可用的五种结构化探查原语
@@ -84,7 +84,7 @@ POST /api/v1/chat {"query": "本月 GMV 排名？", "stream": true}
   ├─ classify_intent     意图 + TaskPlan 能力 + Skill 候选集
   │    ├─ 文件分析 / 市场研究 / 外部动作 → 对应独立子图
   ├─ restore_previous_result  仅 meta 且数据源一致时从 HistoryStore 恢复上轮富结果
-  ├─ retrieve_schema     SchemaManager 三级回退 → 表结构 + 知识上下文 + Skill 精确激活
+  ├─ retrieve_schema     SchemaManager 三级回退 →（hybrid 模式：BM25+Exact+Dense+RRF+Schema Graph 多跳补全）→ 表结构 + JOIN 路径 + 知识上下文 + 动态 Few-shot（full 模式）+ Skill 精确激活
   ├─ generate_sql        聊天可启用键列判断 → 有界画像 → 受控探查 → LLM SQL；共享对话历史、重试上下文和 Pydantic 契约
   ├─ layer3_validate     委托统一 SQL 服务做 AST 只读安全校验 + 列引用归属校验（两阶段取数：先 relevant_tables 零 IO，出现 high 置信问题或阶段一无基准时才用权威全量快照复核）
   ├─ layer4_explain      统一 SQL 服务按 Registry 权威方言执行 EXPLAIN
@@ -198,10 +198,19 @@ POST /api/v1/chat {"query": "本月 GMV 排名？", "stream": true}
 | `file_store.py` | 原始文档 PostgreSQL 存储、三范围 ACL 与 RLS 身份上下文；出版版本行（source_version / source_revision_hash / publication_json / supersedes_file_id）与按三元组可见性精确读取原文，旧普通上传路径保持兼容 |
 | `system_scanner.py` | SYSTEM_KNOWLEDGE_DIRS 递归扫描、checksum 幂等系统知识摄取 |
 | `upload_manager.py` | 有界异步上传任务、终态 TTL 回收、范围/标签 metadata 和后台 VectorStore 写入 |
+| `retrieval_contracts.py` | 结构化混合检索共享契约（RetrievalQuery/Candidate/SchemaJoinPath/ContextSelectionResult，五种逻辑模式） |
+| `tokenizer.py` | 混合检索共享分词：标识符拆分（snake_case/camelCase）、完整标识符保留、中文二元组 |
+| `bm25_retriever.py` | 自实现 Okapi BM25 倒排索引：字段级权重、逐授权组过滤、作用域缓存；失效指纹 = doc_id+版本+内容哈希（Schema 字段/注释/关系变化自动重建），配置哈希入缓存键，重建原子替换 |
+| `exact_retriever.py` | Exact Match 通道：表名/字段/table.column/指标编码词面等值召回与匹配原因 |
+| `rank_fusion.py` | 标准 RRF 排名融合、resource_id 去重、确定性排序与异构类型配额 |
+| `schema_graph.py` | Schema 关联图：有界 BFS 多跳补全（≤3 跳）、桥接表、置信度排序与显式缺口标记 |
+| `hybrid_retriever.py` | 混合检索编排：Dense+BM25+Exact 并行 → RRF → 图补全 → Rerank，按 retrieval_mode 切换 |
+| `few_shot_retriever.py` | 动态 Few-shot：历史 SQL 模板多特征排序、AST 去重、方言/Schema 过滤与字面量脱敏 |
+| `context_assembler.py` | 分类型上下文组装：P0/P1/P2 优先级、枚举按候选表过滤去重、完整候选裁剪 |
 | `business_rules.py` | 业务规则检索 |
 | `doc_loader.py` | Markdown 文档加载与索引 |
 
-知识检索固定拆成 `system`、当前租户 `tenant`、当前用户 `private` 三组过滤，分别召回后去重重排。文档上传先执行角色授权，再把范围、数据源和标签同时写入原文件表与 VectorStore；系统目录扫描固定写入 `system` 范围并按 checksum 跳过重复内容。
+知识检索固定拆成 `system`、当前租户 `tenant`、当前用户 `private` 三组过滤，分别召回后去重重排。结构化混合检索（spec/62）：`retrieval_mode=baseline` 保持原实现；`hybrid_rrf` 起多通道（Dense+BM25+Exact Match）RRF 融合；`hybrid_rrf_graph` 起 Schema 关联图多跳桥接表补全，JOIN 必需表在 Prompt 裁剪时受保护；`hybrid_rrf_graph_rerank` 起统一 Reranker（Cross-Encoder 不可用自动降级规则重排）；`full` 另启用动态 Few-shot 历史示例（verified 模板优先，字面量脱敏）与枚举按最终候选表过滤去重。文档上传先执行角色授权，再把范围、数据源和标签同时写入原文件表与 VectorStore；系统目录扫描固定写入 `system` 范围并按 checksum 跳过重复内容。
 
 ### ⑦ `src/memory/` — 记忆系统
 
@@ -211,6 +220,7 @@ POST /api/v1/chat {"query": "本月 GMV 排名？", "stream": true}
 | `context_builder.py` | 上下文裁剪（热/温/冷三层） |
 | `history_store.py` | PostgreSQL 查询历史 + 内存环形缓冲回退；工作流 await 写入，final_result JSONB 持久化逐轮 SQL、数据、分析和图表，不保存原始推理 |
 | `long_term_store.py` | 长期记忆（ChromaDB + PG 双写） |
+| `embedding_cache.py` | 请求级查询向量复用：同请求同文本只编码一次（chat 非流式与 SSE 入口建立作用域），嵌套作用域复用外层，并发共享 Future、取消清理与四口径统计 |
 | `knowledge_evolution.py` | 成功 SQL 观察聚合、数据库 Claim Token、多 Worker 超时接管和稳定 ID 幂等晋升 |
 | `session_archive.py` | 会话归档 |
 

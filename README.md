@@ -1,6 +1,28 @@
-# DataAnalysisAgent
+# DataAnalysisAgent · Hybrid RAG 增强版
 
 基于 LangGraph 的 LLM 数据分析智能体。用自然语言提问，自动完成 **意图识别 → Schema 检索 → SQL 生成 → 安全校验 → 查询执行 → 数据洞察 → 图表渲染** 全流程。项目同时提供 FastAPI、SSE 流式协议和 React 管理界面，可从内置 SQLite 演示库起步，再切换到企业数据库与多租户部署。
+
+本仓库基于 [linFeng185/DataAnalysisAgent](https://github.com/linFeng185/DataAnalysisAgent) 的 [`d226d55`](https://github.com/linFeng185/DataAnalysisAgent/commit/d226d558cfeb7529b953e032b3c7ee8fd96940d1) 进行二次开发。感谢原作者及贡献者提供的 LangGraph 分析流程、多数据库连接器、SQL 安全校验、知识库和前端界面。
+
+## 本版本的主要改进
+
+我在上游已有的向量检索、关键词匹配和一跳外键扩展基础上，重点改进了 **Text-to-SQL 的检索与上下文组装**。
+
+例如，用户问“各部门上个月的销售额是多少？”。如果检索只找到了部门表和订单表，模型仍然缺少两者的关联依据。当数据库声明了 `departments → employees → orders` 这条外键路径时，本版本可以补回中间的员工表，并在裁剪提示词时优先保留关联字段。
+
+| 改进 | 具体实现 |
+| --- | --- |
+| [多路检索与排序](src/knowledge/hybrid_retriever.py) | 并行执行 BM25、向量检索和精确匹配，用倒数排名融合（RRF）合并候选，再按配置重排。分词支持中文业务术语和 `snake_case`、`camelCase` 标识符。 |
+| [多表关联](src/knowledge/schema_graph.py) | 根据外键构建 Schema 图，通过有界广度优先搜索补全桥接表和 JOIN 字段，默认最多搜索 3 跳。 |
+| [历史 SQL 示例](src/knowledge/few_shot_retriever.py)与[上下文组装](src/knowledge/context_assembler.py) | 按数据源、方言和表结构筛选历史示例，对 SQL 做结构去重和字面量脱敏，结合提示词预算筛选业务知识与枚举值。 |
+| [请求级缓存](src/memory/embedding_cache.py)与[索引更新](src/knowledge/bm25_retriever.py) | 普通聊天和 SSE 请求内的并发检索共享相同查询的向量计算。BM25 索引通过内容指纹识别字段和文档变化。 |
+| [检索评测](tests/evaluators/hybrid_rag_eval.py) | 建立 71 条标注样本和 7 组消融实验，分别检查检索排名、桥接表保留情况和提示词中的字段覆盖。 |
+
+**启用方式**　默认使用上游检索策略 `baseline`。完成下方配置后，将 `config/app.yaml` 中的 `retrieval_mode` 改为 `full` 并重启后端，即可启用完整流程。切回 `baseline` 可恢复原检索策略。
+
+[设计说明](spec/62-hybrid-retrieval.md) · [配置示例](config/app.example.yaml) · [本地 ONNX 模型评测报告](docs/eval/hybrid_rag_real_embedding_report.md)
+
+评测使用本地 `all-MiniLM-L6-v2` 和轻量规则重排。基线先截断混合候选，其他实验组按资源类型分别计算召回率，候选数量有差异。这些指标衡量离线检索效果，不能直接推算 SQL 执行准确率。
 
 ## 特性
 
@@ -27,8 +49,10 @@
 
 ### 1. 克隆项目
 
+从本仓库页面的 **Code → HTTPS** 复制克隆地址，替换下方的 `<仓库地址>`。
+
 ```bash
-git clone https://github.com/linFeng185/DataAnalysisAgent.git
+git clone "<仓库地址>" DataAnalysisAgent
 cd DataAnalysisAgent
 ```
 
@@ -474,4 +498,4 @@ coverage 配置位于 `pyproject.toml`，当前门禁要求 branch coverage 不�
 
 ## License
 
-MIT
+上游项目 [linFeng185/DataAnalysisAgent](https://github.com/linFeng185/DataAnalysisAgent#license) 声明采用 [MIT 许可证](https://opensource.org/license/mit)。原项目的版权归原作者及相关权利人所有。

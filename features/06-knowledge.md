@@ -118,6 +118,24 @@
 | 6.10.6 | 列表查询缓存 | `src/knowledge/management_cache.py` | 按身份与筛选的 TTL 缓存，键含 include_system，写操作按租户失效 | 单测完成 | P1 |
 | 6.10.7 | 授权判定组合缓存 | `src/api/routes/knowledge.py` | 同组合条目共用一次判定，实测 6330 条从 2.43s 降至 1.2ms | 单测完成 | P1 |
 
+### 6.11 结构化混合检索 Hybrid RAG（spec/62）
+
+| # | 功能 | 文件 | 描述 | 状态 | 优先级 |
+|---|------|------|------|------|--------|
+| 6.11.1 | 检索数据契约 | `src/knowledge/retrieval_contracts.py` | RetrievalQuery/Candidate/Result/Trace/Config/SchemaJoinPath/ContextSelectionResult Pydantic 契约与五种逻辑模式 | 单测完成 | P1 |
+| 6.11.2 | 共享分词器 | `src/knowledge/tokenizer.py` | snake_case/camelCase/数字拆分、完整标识符保留、中文二元组 | 单测完成 | P1 |
+| 6.11.3 | BM25 稀疏检索通道 | `src/knowledge/bm25_retriever.py` | 自实现 Okapi BM25、字段级权重、作用域倒排索引、版本失效与独立召回 | 单测完成 | P1 |
+| 6.11.4 | Exact Match 通道 | `src/knowledge/exact_retriever.py` | 表名/字段/table.column/指标编码/枚举/缩写词面精确召回与匹配原因 | 单测完成 | P1 |
+| 6.11.5 | RRF 排名融合 | `src/knowledge/rank_fusion.py` | 标准 RRF 公式、通道权重、resource_id 去重、稳定排序、异构分组配额 | 单测完成 | P1 |
+| 6.11.6 | Schema Graph 多跳补全 | `src/knowledge/schema_graph.py` | 有界 BFS（≤3 跳）、桥接表补全、置信度排序、防环、授权边界 | 单测完成 | P1 |
+| 6.11.7 | FK 字段映射扩展 | `src/datasource/schema_snapshot.py`、`src/datasource/introspection.py`、`src/knowledge/schema_manager.py` | TableRelation 增加 target_column/source/confidence，内省回填目标列，缓存版本升级 | 单测完成 | P1 |
+| 6.11.8 | 统一 Reranker 接口 | `src/knowledge/reranker.py` | Lightweight 保留为默认与降级；CrossEncoder 可选（本地路径、超时、降级、trace 记录） | 单测完成 | P2 |
+| 6.11.9 | 请求级向量复用 | `src/memory/embedding_cache.py`、`src/memory/vector_store*.py` | search 支持 query_vector 与 embed_query；请求级任务复用与统计；三后端兼容回退 | 单测完成 | P1 |
+| 6.11.10 | 混合检索编排器 | `src/knowledge/hybrid_retriever.py` | 多通道并行→RRF→Graph→Rerank 编排与模式切换，接入 search_knowledge 与 Schema 筛选 | 单测完成 | P1 |
+| 6.11.11 | 动态 Few-shot 检索 | `src/knowledge/few_shot_retriever.py` | 历史 SQL 模板多特征排序、AST 去重、方言/Schema 过滤、脱敏参数化 | 单测完成 | P1 |
+| 6.11.12 | 检索配置项 | `src/config.py`、`config/app.example.yaml` | retrieval_* 配置族与热生效白名单登记，默认 baseline | 单测完成 | P1 |
+| 6.11.13 | 上下文组装器 | `src/knowledge/context_assembler.py` | 分类型优先级选择、枚举按候选表过滤与去重、完整候选裁剪、JOIN 保护 | 单测完成 | P1 |
+
 ### 2026-09-13 销售事实表检索回归
 
 - 真实促销深挖问题含“销售”但不含“订单”，语义候选漏掉已存在的 `retail_orders`。正式 Schema API 已核验该表及 `net_amount`；词面兜底为“销售”增加 `order` 片段，只从已有授权候选补回，不扩大数据源或绕过权限。
@@ -125,10 +143,17 @@
 
 ### 模块收尾
 
-模块功能点共 57 项，已完成 56 项，待开发 1 项。
+模块功能点共 70 项，已完成 69 项，待开发 1 项。
+
+待开发项说明：
 
 | 功能点 | 不开发原因 | 可开发条件 | 预计开发时机 |
 |--------|------------|------------|--------------|
 | 6.4.4 DDL 触发器/CDC 集成 | 用户于 2026-09-06 明确暂缓变更通知 | 用户重新启用本项，选定 CDC 平台并明确各数据源授权方式 | 后续生产实时元数据阶段，本轮不开发 |
+
+6.11（结构化混合检索 Hybrid RAG，spec/62）13 项全部单测完成；第三轮收尾（2026-12-15）完成：Baseline 评测改直调真实 search_knowledge（71 条对拍全 1.0）、大规模变体干扰表参与检索+真实 SchemaManager 筛选、代码质量审查 14 项修复 7 处、验收测试补缺 32 项（五模式/三方言/越权/超时清理）；第二轮修复（2026-12-15）补齐：评测分组隔离与组独立缓存、业务入口 Embedding 作用域（chat/SSE）、BM25 内容指纹失效、语料请求内复用（get_by_filter 2N→N）、评测层接线真实业务模块与阶段二 Prompt 注入指标；真实模型验收已完成（all-MiniLM-L6-v2 ONNX 384 维，A~G 消融真实嵌入重跑）。真实模型验收遗留：
+- Cross-Encoder 真实推理评测（sentence-transformers extra 安装 + 本地模型部署后接入，当前降级路径已被单测覆盖）
+- 真实 LLM 服务在线的端到端 API 验收（本地无 LLM 服务，聊天链路验收需 Fake LLM 或部署本地模型）
+- 真实本地嵌入模型下的端到端复核（评测运行器 `--real-embedding` 就绪，模型目录未配置）
 
 ---
